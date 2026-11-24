@@ -36,15 +36,26 @@ def candidate_skill_dirs(custom_dir: str = "", home: Path | None = None) -> list
     return candidates
 
 
-def discover_skill_dir(custom_dir: str = "", home: Path | None = None) -> Path | None:
-    """Locate the first valid jorge-writing-voice directory containing scripts/voice_cli.py."""
+def discover_skill_dir(custom_dir: str = "", home: Path | None = None) -> tuple[Path | None, str]:
+    """Locate jorge-writing-voice and return (path, state: 'ready' | 'outdated' | 'missing')."""
+    outdated_match: Path | None = None
     for folder in candidate_skill_dirs(custom_dir=custom_dir, home=home):
-        if (folder / "SKILL.md").is_file() and (folder / "scripts" / "voice_cli.py").is_file():
-            return folder.resolve()
-    return None
+        if (folder / "SKILL.md").is_file():
+            if (folder / "scripts" / "voice_cli.py").is_file():
+                return folder.resolve(), "ready"
+            if outdated_match is None:
+                outdated_match = folder.resolve()
+    if outdated_match is not None:
+        return outdated_match, "outdated"
+    return None, "missing"
 
 
-def send_desktop_notification(title: str, body: str, enabled: bool = True, runner: SubprocessRunner = default_runner) -> None:
+def send_desktop_notification(
+    title: str,
+    body: str,
+    enabled: bool = True,
+    runner: SubprocessRunner = default_runner,
+) -> None:
     """Send a non-blocking Wayland desktop notification when notify-send is available."""
     if not enabled or shutil.which("notify-send") is None:
         return
@@ -63,13 +74,25 @@ def handle_command(
 
     custom_dir = str(params.get("skill_dir") or "")
     notify = bool(params.get("notify", True))
-    skill_dir = discover_skill_dir(custom_dir=custom_dir, home=home)
-    if skill_dir is None:
+    skill_dir, state = discover_skill_dir(custom_dir=custom_dir, home=home)
+
+    if state == "missing" or skill_dir is None:
         return {
             "ok": False,
             "error": (
                 "Could not find jorge-writing-voice. Clone it to "
                 "~/.gemini/config/skills/jorge-writing-voice or set skillDir in plugin settings."
+            ),
+        }
+
+    if state == "outdated":
+        if action == "sync":
+            return _pull_outdated_skill_repo(skill_dir, notify=notify, runner=runner)
+        return {
+            "ok": False,
+            "error": (
+                f"jorge-writing-voice at {skill_dir} needs updating (missing scripts/voice_cli.py). "
+                f"Click 'Sync Git' above or run: git -C {skill_dir} pull --rebase --autostash"
             ),
         }
 
@@ -126,6 +149,33 @@ def handle_command(
         return res
 
     return {"ok": False, "error": f"Unknown bridge action: '{action}'"}
+
+
+def _pull_outdated_skill_repo(
+    skill_dir: Path,
+    notify: bool,
+    runner: SubprocessRunner,
+) -> dict[str, Any]:
+    """Upgrade an older checkout of jorge-writing-voice via git pull --rebase --autostash."""
+    pull = runner(["git", "-C", str(skill_dir), "pull", "--rebase", "--autostash", "origin", "main"])
+    if pull.returncode != 0:
+        runner(["git", "-C", str(skill_dir), "rebase", "--abort"])
+        err = (pull.stderr or pull.stdout or "git pull failed").strip()[:260]
+        return {
+            "ok": False,
+            "error": f"Auto-update failed ({err}). Check `git -C {skill_dir} status`.",
+        }
+    send_desktop_notification(
+        "Jorge Writing Voice Updated",
+        f"Pulled latest skill engine in {skill_dir}.",
+        enabled=notify,
+        runner=runner,
+    )
+    return {
+        "ok": True,
+        "detail": "Updated jorge-writing-voice to latest main! Ready to capture samples.",
+        "unpushed_commits": 0,
+    }
 
 
 def _read_clipboard(runner: SubprocessRunner) -> dict[str, Any]:

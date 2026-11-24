@@ -20,14 +20,34 @@ class BridgeTests(unittest.TestCase):
             (skill_dir / "SKILL.md").write_text("---\nname: jorge-writing-voice\n---\n", encoding="utf-8")
             (skill_dir / "scripts" / "voice_cli.py").write_text("# stub\n", encoding="utf-8")
 
-            found = discover_skill_dir(home=fake_home)
+            found, state = discover_skill_dir(home=fake_home)
             self.assertEqual(found, skill_dir.resolve())
+            self.assertEqual(state, "ready")
+
+    def test_detects_outdated_skill_checkout_and_allows_sync_pull(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            fake_home = Path(tmpdir)
+            skill_dir = fake_home / ".gemini" / "config" / "skills" / "jorge-writing-voice"
+            skill_dir.mkdir(parents=True)
+            (skill_dir / "SKILL.md").write_text("---\nname: jorge-writing-voice\n---\n", encoding="utf-8")
+
+            status_res = handle_command("status", {}, home=fake_home)
+            self.assertFalse(status_res["ok"])
+            self.assertIn("--autostash", status_res["error"])
+
+            def fake_git_pull(cmd: list[str]) -> subprocess.CompletedProcess[str]:
+                self.assertIn("--autostash", cmd)
+                return subprocess.CompletedProcess(cmd, 0, stdout="Already up to date.", stderr="")
+
+            sync_res = handle_command("sync", {"notify": False}, home=fake_home, runner=fake_git_pull)
+            self.assertTrue(sync_res["ok"])
+            self.assertIn("Updated jorge-writing-voice", sync_res["detail"])
 
     def test_returns_helpful_error_when_skill_missing(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             res = handle_command("status", {}, home=Path(tmpdir))
             self.assertFalse(res["ok"])
-            self.assertIn("jorge-writing-voice", res["error"])
+            self.assertIn("Clone it to", res["error"])
 
     def test_clipboard_action_reads_wl_paste(self) -> None:
         def fake_runner(cmd: list[str]) -> subprocess.CompletedProcess[str]:
