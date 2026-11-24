@@ -2,10 +2,10 @@
   "schemaVersion": 1,
   "id": "io.github.jf120.jorge-voice",
   "name": "Jorge Writing Voice",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "author": "Jorge Flores",
   "license": "MIT",
-  "description": "Capture writing samples and AI-to-Jorge edit diffs from Omarchy to continuously train jorge-writing-voice via agy CLI.",
+  "description": "Zero-token writing capture & Hydrogen-powered voice consolidation for jorge-writing-voice on Omarchy.",
   "kinds": [
     "bar-widget"
   ],
@@ -22,6 +22,8 @@
     "defaults": {
       "skillDir": "",
       "themeMode": "omarchy",
+      "perPasteAgy": false,
+      "agyModel": "",
       "autoPush": true,
       "notify": true
     },
@@ -44,6 +46,19 @@
         ],
         "defaultValue": "omarchy",
         "description": "Start with Omarchy's native dynamic theme or JAFC Neo-Brutalist Tactile Minimal."
+      },
+      {
+        "key": "perPasteAgy",
+        "type": "boolean",
+        "label": "Run agy on every paste (instead of 0-token capture + batch Consolidate)",
+        "defaultValue": false
+      },
+      {
+        "key": "agyModel",
+        "type": "string",
+        "label": "Custom agy model slug override",
+        "defaultValue": "",
+        "description": "Leave blank to auto-select the newest lightest model from `agy models` (e.g. gemini-4-hydrogen-low)."
       },
       {
         "key": "autoPush",

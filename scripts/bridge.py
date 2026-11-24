@@ -98,9 +98,11 @@ def handle_command(
 
     cli_script = str(skill_dir / "scripts" / "voice_cli.py")
     base_cmd = [sys.executable, cli_script, "--repo-root", str(skill_dir)]
+    model_override = str(params.get("model") or "").strip()
 
     if action == "status":
-        return _invoke_voice_cli(base_cmd + ["status", "--json"], runner)
+        extra_model = ["--model", model_override] if model_override else []
+        return _invoke_voice_cli(base_cmd + ["status", "--json"] + extra_model, runner)
 
     if action == "ingest":
         payload = {
@@ -109,6 +111,8 @@ def handle_command(
             "register": str(params.get("register") or "auto"),
             "note": str(params.get("note") or ""),
             "auto_push": bool(params.get("auto_push", True)),
+            "use_agy": bool(params.get("use_agy", False)),
+            "model": model_override,
         }
         cmd = base_cmd + ["ingest", "--payload-json", json.dumps(payload), "--json"]
         res = _invoke_voice_cli(cmd, runner)
@@ -126,7 +130,7 @@ def handle_command(
 
     if action == "consolidate":
         auto_push = bool(params.get("auto_push", True))
-        extra = [] if auto_push else ["--no-push"]
+        extra = ([] if auto_push else ["--no-push"]) + (["--model", model_override] if model_override else [])
         res = _invoke_voice_cli(base_cmd + ["consolidate", "--json"] + extra, runner)
         if res.get("ok"):
             send_desktop_notification(

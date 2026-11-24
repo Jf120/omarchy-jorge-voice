@@ -25,7 +25,8 @@ Panel {
   property int unpushedCommits: 0
   readonly property int displaySampleCount: seedCount + learnedCount
   property bool agyAvailable: true
-  property string statusBanner: "Paste something you wrote (or an AI draft + your edit) to train your voice."
+  property string selectedAgyModel: ""
+  property string statusBanner: "Paste writing to capture instantly (0 tokens); click Consolidate to distill in batch."
   property bool statusIsError: false
 
   // Form state
@@ -58,7 +59,9 @@ Panel {
     return {
       skill_dir: String(setting("skillDir", "")),
       auto_push: Boolean(setting("autoPush", true)),
-      notify: Boolean(setting("notify", true))
+      notify: Boolean(setting("notify", true)),
+      use_agy: Boolean(setting("perPasteAgy", false)),
+      model: String(setting("agyModel", ""))
     }
   }
 
@@ -86,7 +89,10 @@ Panel {
     }
     root.busy = true
     root.statusIsError = false
-    root.statusBanner = "Running voice distillation via agy & running unit tests..."
+    var useAgyNow = Boolean(setting("perPasteAgy", false))
+    root.statusBanner = useAgyNow
+      ? ("Distilling via " + (root.selectedAgyModel || "agy") + " & running unit tests...")
+      : "Capturing locally (0 tokens), running unit tests & syncing..."
 
     var payload = baseParams()
     payload.final_text = finalTxt
@@ -102,7 +108,7 @@ Panel {
     if (root.busy) return
     root.busy = true
     root.statusIsError = false
-    root.statusBanner = "Consolidating full corpus with agy..."
+    root.statusBanner = "Consolidating corpus via " + (root.selectedAgyModel || "lightest agy model") + "..."
     actionProc.command = ["python3", root.bridgePath, "consolidate", JSON.stringify(baseParams())]
     actionProc.running = true
   }
@@ -129,6 +135,7 @@ Panel {
       root.learnedCount = Number(d.total_samples || 0)
       root.unpushedCommits = Number(d.unpushed_commits || 0)
       root.agyAvailable = Boolean(d.agy_available)
+      root.selectedAgyModel = String(d.selected_agy_model || "")
       if (d.latest_summary && !root.statusIsError) {
         root.statusBanner = "Last [" + (d.latest_register || "voice") + "]: " + d.latest_summary
       }
@@ -340,7 +347,10 @@ Panel {
 
               Text {
                 text: root.seedCount + " seed + " + root.learnedCount + " learned"
-                      + (root.agyAvailable ? " \u2022 agy ready" : " \u2022 offline mode")
+                      + (Boolean(root.setting("perPasteAgy", false)) ? "" : " \u2022 0-tok paste")
+                      + (root.selectedAgyModel.length > 0
+                          ? (" \u2022 " + root.selectedAgyModel)
+                          : (root.agyAvailable ? " \u2022 agy ready" : " \u2022 offline"))
                 color: root.pal.inkSecondary
                 font.family: root.bar ? root.bar.fontFamily : Style.font.family
                 font.pixelSize: Style.font.caption
