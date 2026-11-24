@@ -1,0 +1,62 @@
+{
+  "schemaVersion": 1,
+  "id": "io.github.jf120.jorge-voice",
+  "name": "Jorge Writing Voice",
+  "version": "1.0.0",
+  "author": "Jorge Flores",
+  "license": "MIT",
+  "description": "Capture writing samples and AI-to-Jorge edit diffs from Omarchy to continuously train jorge-writing-voice via agy CLI.",
+  "kinds": [
+    "bar-widget"
+  ],
+  "entryPoints": {
+    "barWidget": "BarWidget.qml"
+  },
+  "barWidget": {
+    "displayName": "Jorge Voice",
+    "category": "AI",
+    "allowMultiple": false,
+    "defaultSection": "right"
+  },
+  "settings": {
+    "defaults": {
+      "skillDir": "",
+      "themeMode": "omarchy",
+      "autoPush": true,
+      "notify": true
+    },
+    "schema": [
+      {
+        "key": "skillDir",
+        "type": "path",
+        "label": "Custom jorge-writing-voice path",
+        "defaultValue": "",
+        "description": "Leave blank to auto-detect ~/.gemini/config/skills/jorge-writing-voice or $JORGE_VOICE_DIR."
+      },
+      {
+        "key": "themeMode",
+        "type": "enum",
+        "label": "Default panel theme",
+        "options": [
+          "omarchy",
+          "nb-dark",
+          "nb-light"
+        ],
+        "defaultValue": "omarchy",
+        "description": "Start with Omarchy's native dynamic theme or JAFC Neo-Brutalist Tactile Minimal."
+      },
+      {
+        "key": "autoPush",
+        "type": "boolean",
+        "label": "Auto-push commits to GitHub",
+        "defaultValue": true
+      },
+      {
+        "key": "notify",
+        "type": "boolean",
+        "label": "Show desktop notifications",
+        "defaultValue": true
+      }
+    ]
+  }
+}
