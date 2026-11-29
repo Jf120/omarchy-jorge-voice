@@ -17,13 +17,11 @@ Panel {
 
   readonly property string bridgePath: Qt.resolvedUrl("scripts/bridge.py").toString().replace(/^file:\/\//, "")
 
-  // State exposed to BarWidget
+  // Internal state (no sample numbers shown in UI)
   property bool busy: false
   property bool skillOk: true
-  property int seedCount: 15
-  property int learnedCount: 0
+  property bool hasSamples: false
   property int unpushedCommits: 0
-  readonly property int displaySampleCount: seedCount + learnedCount
   property bool agyAvailable: true
   property string selectedAgyModel: ""
   property string statusBanner: "Paste writing to capture instantly (0 tokens); click Consolidate to distill in batch."
@@ -39,6 +37,14 @@ Panel {
   readonly property var registerOptions: [
     "auto", "school", "rushed", "professional", "spoken", "casual", "poetry", "ceremonial"
   ]
+
+  readonly property string subtitleStatus: {
+    var modePart = Boolean(setting("perPasteAgy", false)) ? "per-paste agy" : "0-token paste"
+    var modelPart = selectedAgyModel.length > 0
+      ? selectedAgyModel
+      : (agyAvailable ? "agy ready" : "offline")
+    return modePart + " \u2022 " + modelPart
+  }
 
   function open() {
     root.controller.show()
@@ -131,8 +137,7 @@ Panel {
         root.statusBanner = String(d.error || "Skill directory missing.")
         return
       }
-      root.seedCount = Number(d.seed_baseline_samples || 15)
-      root.learnedCount = Number(d.total_samples || 0)
+      root.hasSamples = Number(d.total_samples || 0) > 0
       root.unpushedCommits = Number(d.unpushed_commits || 0)
       root.agyAvailable = Boolean(d.agy_available)
       root.selectedAgyModel = String(d.selected_agy_model || "")
@@ -155,14 +160,14 @@ Panel {
       }
       root.statusIsError = false
       if (d.status === "ingested") {
-        root.learnedCount = Number(d.total_samples || root.learnedCount)
+        root.hasSamples = true
         root.unpushedCommits = Number(d.unpushed_commits || 0)
         root.statusBanner = "[" + d.register + " | " + d.sync_status + "] " + d.learning_summary
         finalInput.text = ""
         aiDraftInput.text = ""
         noteInput.text = ""
       } else if (d.status === "duplicate") {
-        root.statusBanner = "Skipped duplicate: this exact sample is already in corpus/" + d.register + "."
+        root.statusBanner = "Skipped duplicate: already saved in corpus/" + d.register + "."
       } else {
         root.unpushedCommits = Number(d.unpushed_commits || 0)
         root.statusBanner = String(d.summary || d.detail || "Completed.")
@@ -226,8 +231,12 @@ Panel {
     property bool enabledState: true
     signal triggered()
 
-    implicitWidth: btnLabel.implicitWidth + Style.space(20)
-    implicitHeight: Style.space(28)
+    readonly property bool showAccentBar: btnRoot.selectedState && !btnRoot.primary
+    readonly property int padLeft: showAccentBar ? Style.space(16) : Style.space(12)
+    readonly property int padRight: Style.space(12)
+
+    implicitWidth: Math.ceil(btnLabel.implicitWidth) + padLeft + padRight
+    implicitHeight: Math.max(Math.ceil(btnLabel.implicitHeight) + Style.space(12), Style.space(30))
 
     Rectangle {
       visible: root.pal.isNb && btnRoot.enabledState && !btnMouse.pressed
@@ -261,18 +270,19 @@ Panel {
       }
 
       Rectangle {
-        visible: btnRoot.selectedState && !btnRoot.primary
+        visible: btnRoot.showAccentBar
         width: 3
-        height: parent.height - 4
-        x: 2
-        y: 2
+        height: Math.max(8, parent.height - Style.space(10))
+        x: Style.space(5)
+        anchors.verticalCenter: parent.verticalCenter
         radius: 1
         color: root.pal.accentPrimary
       }
 
       Text {
         id: btnLabel
-        anchors.centerIn: parent
+        x: btnRoot.padLeft
+        anchors.verticalCenter: parent.verticalCenter
         text: btnRoot.label
         font.family: root.bar ? root.bar.fontFamily : Style.font.family
         font.pixelSize: Style.font.bodySmall
@@ -302,7 +312,7 @@ Panel {
     bar: root.bar
     open: root.opened
     focusTarget: keyCatcher
-    contentWidth: panel.fittedContentWidth(Style.space(430))
+    contentWidth: panel.fittedContentWidth(Style.space(490))
     contentHeight: panel.fittedContentHeight(panelCard.implicitHeight)
 
     PanelKeyCatcher {
@@ -314,31 +324,35 @@ Panel {
       Rectangle {
         id: panelCard
         width: parent.width
-        implicitHeight: contentCol.implicitHeight + Style.space(20)
+        implicitHeight: contentCol.implicitHeight + (root.pal.isNb ? Style.space(24) : Style.space(8))
         radius: root.pal.radiusCard
-        color: root.pal.bgCanvas
-        border.width: root.pal.isNb ? 2 : 1
-        border.color: root.pal.isNb ? root.pal.borderStrong : root.pal.divider
+        color: root.pal.isNb ? root.pal.bgCanvas : "transparent"
+        border.width: root.pal.isNb ? 2 : 0
+        border.color: root.pal.isNb ? root.pal.borderStrong : "transparent"
 
         Column {
           id: contentCol
-          x: Style.space(10)
-          y: Style.space(10)
-          width: parent.width - Style.space(20)
-          spacing: Style.space(8)
+          x: root.pal.isNb ? Style.space(12) : Style.space(4)
+          y: root.pal.isNb ? Style.space(12) : Style.space(4)
+          width: parent.width - (root.pal.isNb ? Style.space(24) : Style.space(8))
+          spacing: Style.space(12)
 
-          // 1. Header + Theme Toggle
+          // 1. Header + Theme Toggle (non-overlapping columns)
           Item {
             width: parent.width
-            implicitHeight: Style.space(28)
+            implicitHeight: Math.max(headerTextCol.implicitHeight, themeBtn.implicitHeight)
 
             Column {
+              id: headerTextCol
               anchors.left: parent.left
               anchors.verticalCenter: parent.verticalCenter
-              spacing: 1
+              width: Math.max(Style.space(120), parent.width - themeBtn.width - Style.space(14))
+              spacing: Style.space(3)
 
               Text {
+                width: parent.width
                 text: "Jorge Writing Voice"
+                elide: Text.ElideRight
                 color: root.pal.inkPrimary
                 font.family: root.bar ? root.bar.fontFamily : Style.font.family
                 font.pixelSize: Style.font.title
@@ -346,11 +360,9 @@ Panel {
               }
 
               Text {
-                text: root.seedCount + " seed + " + root.learnedCount + " learned"
-                      + (Boolean(root.setting("perPasteAgy", false)) ? "" : " \u2022 0-tok paste")
-                      + (root.selectedAgyModel.length > 0
-                          ? (" \u2022 " + root.selectedAgyModel)
-                          : (root.agyAvailable ? " \u2022 agy ready" : " \u2022 offline"))
+                width: parent.width
+                text: root.subtitleStatus
+                elide: Text.ElideRight
                 color: root.pal.inkSecondary
                 font.family: root.bar ? root.bar.fontFamily : Style.font.family
                 font.pixelSize: Style.font.caption
@@ -358,6 +370,7 @@ Panel {
             }
 
             ActionBtn {
+              id: themeBtn
               anchors.right: parent.right
               anchors.verticalCenter: parent.verticalCenter
               label: "Theme: " + ThemeTokens.modeLabel(root.themeMode)
@@ -368,7 +381,7 @@ Panel {
           // 2. Mode Switcher (My Raw Writing vs AI Draft -> My Edit)
           Row {
             width: parent.width
-            spacing: Style.space(6)
+            spacing: Style.space(8)
 
             ActionBtn {
               label: "My Raw Writing"
@@ -387,15 +400,18 @@ Panel {
           Column {
             visible: root.diffMode
             width: parent.width
-            spacing: Style.space(4)
+            spacing: Style.space(6)
 
             Item {
               width: parent.width
-              implicitHeight: Style.space(24)
+              implicitHeight: Math.max(aiLabel.implicitHeight, pasteAiBtn.implicitHeight)
 
               Text {
+                id: aiLabel
                 anchors.left: parent.left
                 anchors.verticalCenter: parent.verticalCenter
+                width: Math.max(Style.space(80), parent.width - pasteAiBtn.width - Style.space(10))
+                elide: Text.ElideRight
                 text: "Original AI Draft (before your edits)"
                 color: root.pal.inkSecondary
                 font.family: root.bar ? root.bar.fontFamily : Style.font.family
@@ -404,6 +420,7 @@ Panel {
               }
 
               ActionBtn {
+                id: pasteAiBtn
                 anchors.right: parent.right
                 anchors.verticalCenter: parent.verticalCenter
                 label: "Paste AI Draft"
@@ -414,7 +431,7 @@ Panel {
 
             Rectangle {
               width: parent.width
-              height: Style.space(76)
+              height: Style.space(84)
               radius: root.pal.radiusControl
               color: root.pal.bgSurface
               border.width: aiDraftInput.activeFocus ? 2 : 1
@@ -422,7 +439,7 @@ Panel {
 
               QQC.ScrollView {
                 anchors.fill: parent
-                anchors.margins: Style.space(6)
+                anchors.margins: Style.space(8)
                 clip: true
 
                 QQC.TextArea {
@@ -431,6 +448,10 @@ Panel {
                   placeholderTextColor: root.pal.inkMuted
                   color: root.pal.inkPrimary
                   wrapMode: TextEdit.Wrap
+                  leftPadding: Style.space(2)
+                  rightPadding: Style.space(2)
+                  topPadding: Style.space(2)
+                  bottomPadding: Style.space(2)
                   font.family: root.bar ? root.bar.fontFamily : Style.font.family
                   font.pixelSize: Style.font.bodySmall
                   background: null
@@ -442,16 +463,19 @@ Panel {
           // 4. Final Writing Sample Box
           Column {
             width: parent.width
-            spacing: Style.space(4)
+            spacing: Style.space(6)
 
             Item {
               width: parent.width
-              implicitHeight: Style.space(24)
+              implicitHeight: Math.max(sampleLabel.implicitHeight, sampleBtnRow.implicitHeight)
 
               Text {
+                id: sampleLabel
                 anchors.left: parent.left
                 anchors.verticalCenter: parent.verticalCenter
-                text: root.diffMode ? "My Final Version (how I rewrote it)" : "My Writing Sample"
+                width: Math.max(Style.space(80), parent.width - sampleBtnRow.width - Style.space(10))
+                elide: Text.ElideRight
+                text: root.diffMode ? "My Final Version (rewritten)" : "My Writing Sample"
                 color: root.pal.inkSecondary
                 font.family: root.bar ? root.bar.fontFamily : Style.font.family
                 font.pixelSize: Style.font.caption
@@ -459,9 +483,10 @@ Panel {
               }
 
               Row {
+                id: sampleBtnRow
                 anchors.right: parent.right
                 anchors.verticalCenter: parent.verticalCenter
-                spacing: Style.space(4)
+                spacing: Style.space(6)
 
                 ActionBtn {
                   label: "Paste Clipboard"
@@ -483,7 +508,7 @@ Panel {
 
             Rectangle {
               width: parent.width
-              height: root.diffMode ? Style.space(105) : Style.space(135)
+              height: root.diffMode ? Style.space(108) : Style.space(138)
               radius: root.pal.radiusControl
               color: root.pal.bgSurface
               border.width: finalInput.activeFocus ? 2 : 1
@@ -491,7 +516,7 @@ Panel {
 
               QQC.ScrollView {
                 anchors.fill: parent
-                anchors.margins: Style.space(6)
+                anchors.margins: Style.space(8)
                 clip: true
 
                 QQC.TextArea {
@@ -500,6 +525,10 @@ Panel {
                   placeholderTextColor: root.pal.inkMuted
                   color: root.pal.inkPrimary
                   wrapMode: TextEdit.Wrap
+                  leftPadding: Style.space(2)
+                  rightPadding: Style.space(2)
+                  topPadding: Style.space(2)
+                  bottomPadding: Style.space(2)
                   font.family: root.bar ? root.bar.fontFamily : Style.font.family
                   font.pixelSize: Style.font.bodySmall
                   background: null
@@ -518,7 +547,7 @@ Panel {
           // 5. Register Selector Pills
           Column {
             width: parent.width
-            spacing: Style.space(4)
+            spacing: Style.space(6)
 
             Text {
               text: "Register"
@@ -530,7 +559,7 @@ Panel {
 
             Flow {
               width: parent.width
-              spacing: Style.space(4)
+              spacing: Style.space(6)
 
               Repeater {
                 model: root.registerOptions
@@ -548,7 +577,8 @@ Panel {
           // 6. Optional 1-line Context Note
           Rectangle {
             width: parent.width
-            height: Style.space(30)
+            implicitHeight: Math.max(Style.space(34), noteInput.implicitHeight + Style.space(8))
+            height: implicitHeight
             radius: root.pal.radiusControl
             color: root.pal.bgSurface
             border.width: noteInput.activeFocus ? 2 : 1
@@ -557,9 +587,12 @@ Panel {
             QQC.TextField {
               id: noteInput
               anchors.fill: parent
-              anchors.leftMargin: Style.space(6)
-              anchors.rightMargin: Style.space(6)
-              placeholderText: "Optional note (e.g. ENG301 reflection, recruiter follow-up)..."
+              leftPadding: Style.space(10)
+              rightPadding: Style.space(10)
+              topPadding: Style.space(6)
+              bottomPadding: Style.space(6)
+              verticalAlignment: TextInput.AlignVCenter
+              placeholderText: "Optional context note (e.g. ENG301 essay, recruiter email)"
               placeholderTextColor: root.pal.inkMuted
               color: root.pal.inkPrimary
               font.family: root.bar ? root.bar.fontFamily : Style.font.family
@@ -570,9 +603,9 @@ Panel {
           }
 
           // 7. Action Buttons Row
-          Row {
+          Flow {
             width: parent.width
-            spacing: Style.space(6)
+            spacing: Style.space(8)
 
             ActionBtn {
               label: root.busy ? "Processing\u2026" : "Learn & Sync"
@@ -583,12 +616,12 @@ Panel {
 
             ActionBtn {
               label: "Consolidate"
-              enabledState: !root.busy && root.learnedCount > 0
+              enabledState: !root.busy && root.hasSamples
               onTriggered: root.runConsolidate()
             }
 
             ActionBtn {
-              label: root.unpushedCommits > 0 ? ("Sync (\u2191" + root.unpushedCommits + ")") : "Sync Git"
+              label: root.unpushedCommits > 0 ? "Sync Pending" : "Sync Git"
               selectedState: root.unpushedCommits > 0
               enabledState: !root.busy
               onTriggered: root.runGitSync()
@@ -598,7 +631,7 @@ Panel {
           // 8. Status Banner Strip
           Rectangle {
             width: parent.width
-            implicitHeight: statusText.implicitHeight + Style.space(10)
+            implicitHeight: statusText.implicitHeight + Style.space(14)
             radius: root.pal.radiusControl
             color: root.pal.bgMuted
             border.width: 1
@@ -606,11 +639,12 @@ Panel {
 
             Text {
               id: statusText
-              x: Style.space(8)
-              y: Style.space(5)
-              width: parent.width - Style.space(16)
+              x: Style.space(10)
+              y: Style.space(7)
+              width: parent.width - Style.space(20)
               text: root.statusBanner
               wrapMode: Text.WordWrap
+              lineHeight: 1.25
               color: root.statusIsError ? root.pal.accentRed : root.pal.inkSecondary
               font.family: root.bar ? root.bar.fontFamily : Style.font.family
               font.pixelSize: Style.font.caption

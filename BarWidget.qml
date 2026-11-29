@@ -1,5 +1,6 @@
 import QtQuick
 import Quickshell
+import qs.Commons
 import qs.Ui
 
 BarWidget {
@@ -11,21 +12,13 @@ BarWidget {
 
   readonly property bool busy: panelLoader.item ? panelLoader.item.busy === true : false
   readonly property bool skillOk: panelLoader.item ? panelLoader.item.skillOk === true : true
-  readonly property int displayCount: panelLoader.item ? panelLoader.item.displaySampleCount : 15
   readonly property int unpushedCount: panelLoader.item ? panelLoader.item.unpushedCommits : 0
 
-  readonly property string badgeText: {
-    if (busy) return "\u270E \u2026"
-    if (!skillOk) return "\u270E !"
-    if (unpushedCount > 0) return "\u270E " + displayCount + " \u2191" + unpushedCount
-    return "\u270E " + displayCount
-  }
-
   readonly property string badgeTooltip: {
-    if (busy) return "Jorge Voice: Distilling sample with agy..."
-    if (!skillOk) return "Jorge Voice: Skill repo not found (click to configure)"
-    if (unpushedCount > 0) return "Jorge Voice: " + displayCount + " samples (" + unpushedCount + " offline commit waiting to sync)"
-    return "Jorge Voice: " + displayCount + " samples learned (click to paste writing)"
+    if (busy) return "Jorge Writing Voice: Processing..."
+    if (!skillOk) return "Jorge Writing Voice: Skill repo needs setup"
+    if (unpushedCount > 0) return "Jorge Writing Voice: Offline changes ready to sync"
+    return "Jorge Writing Voice"
   }
 
   function open() {
@@ -68,12 +61,13 @@ BarWidget {
     }
   }
 
-  WidgetButton {
+  BarIconButton {
     id: button
     anchors.fill: parent
     bar: root.bar
-    text: root.badgeText
-    active: root.busy || !root.skillOk
+    text: root.busy ? "\uf110" : "\uf040"
+    slotSize: Style.bar.iconSlot
+    active: root.busy || !root.skillOk || root.unpushedCount > 0
     tooltipText: root.badgeTooltip
     onPressed: function(buttonCode) {
       if (buttonCode === Qt.LeftButton) root.toggle()

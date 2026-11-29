@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "io.github.jf120.jorge-voice",
   "name": "Jorge Writing Voice",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "author": "Jorge Flores",
   "license": "MIT",
   "description": "Zero-token writing capture & Hydrogen-powered voice consolidation for jorge-writing-voice on Omarchy.",
