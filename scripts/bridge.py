@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """Zero-dependency bridge connecting Omarchy Quickshell QML to jorge-writing-voice CLI."""
 
+from datetime import datetime, timedelta
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -67,8 +69,9 @@ def handle_command(
     params: dict[str, Any],
     home: Path | None = None,
     runner: SubprocessRunner = default_runner,
+    now: datetime | None = None,
 ) -> dict[str, Any]:
-    """Dispatch QML action ('clipboard', 'status', 'ingest', 'consolidate', 'sync') and return JSON dict."""
+    """Dispatch QML action ('clipboard', 'status', 'history', 'ingest', 'consolidate', 'sync') and return JSON dict."""
     if action == "clipboard":
         return _read_clipboard(runner)
 
@@ -84,6 +87,9 @@ def handle_command(
                 "~/.gemini/config/skills/jorge-writing-voice or set skillDir in plugin settings."
             ),
         }
+
+    if action == "history":
+        return _read_history(skill_dir, params, runner=runner, now=now)
 
     if state == "outdated":
         if action == "sync":
@@ -188,6 +194,205 @@ def _read_clipboard(runner: SubprocessRunner) -> dict[str, Any]:
         err = (res.stderr or "").strip() or "Clipboard is empty or wl-paste is unavailable."
         return {"ok": False, "text": "", "error": err}
     return {"ok": True, "text": res.stdout}
+
+
+_VOICE_SUBJECT_RE = re.compile(r"^voice\((?P<scope>[^)]+)\):\s*(?P<rest>.*)$")
+_INGEST_REST_RE = re.compile(r"^learn from (?P<slug>\S+)\s+[—-]\s+(?P<summary>.*)$")
+_CONSOLIDATE_MODEL_RE = re.compile(r"^\[(?P<model>[^\]]+)\]\s*(?P<summary>.*)$")
+
+
+def _relative_time(iso_ts: str, now: datetime | None = None) -> str:
+    """Format an ISO timestamp into a concise local relative label."""
+    if not iso_ts:
+        return ""
+    try:
+        dt_local = datetime.fromisoformat(iso_ts).astimezone()
+    except ValueError:
+        return ""
+    ref = now.astimezone() if now is not None else datetime.now().astimezone()
+    delta = ref - dt_local
+    seconds = delta.total_seconds()
+    if 0 <= seconds < 60:
+        return "just now"
+    if 0 <= seconds < 3600:
+        return f"{int(seconds // 60)} min ago"
+    time_str = f"{dt_local.hour % 12 or 12}:{dt_local:%M %p}"
+    if dt_local.date() == ref.date():
+        return f"today {time_str}"
+    if dt_local.date() == (ref.date() - timedelta(days=1)):
+        return f"yesterday {time_str}"
+    return f"{dt_local:%b} {dt_local.day}"
+
+
+def _read_corpus_metadata(md_path: Path) -> dict[str, Any]:
+    """Parse frontmatter fields and extracted summary from a saved corpus markdown file."""
+    info: dict[str, Any] = {
+        "note": "",
+        "word_count": 0,
+        "source": "",
+        "analyzed_by": "",
+        "summary": "",
+    }
+    try:
+        raw = md_path.read_text(encoding="utf-8")
+    except OSError:
+        return info
+
+    fm_match = re.match(r"\A---\n([\s\S]*?)\n---\n", raw)
+    if fm_match:
+        for line in fm_match.group(1).splitlines():
+            if ":" not in line:
+                continue
+            k, v = line.split(":", 1)
+            key = k.strip()
+            val = v.strip()
+            if key == "note":
+                if len(val) >= 2 and ((val[0] == '"' and val[-1] == '"') or (val[0] == "'" and val[-1] == "'")):
+                    val = val[1:-1]
+                info["note"] = val
+            elif key == "word_count":
+                try:
+                    info["word_count"] = int(val)
+                except ValueError:
+                    pass
+            elif key in ("source", "analyzed_by"):
+                info[key] = val
+
+    sum_m = re.search(r"^- \*\*Summary:\*\*\s*(.+)$", raw, re.MULTILINE)
+    if sum_m:
+        info["summary"] = sum_m.group(1).strip()
+    return info
+
+
+def _parse_history_entry(
+    chunk: str,
+    skill_dir: Path,
+    unpushed_hashes: set[str],
+    now: datetime | None = None,
+) -> dict[str, Any] | None:
+    """Parse one git log record chunk into a structured history entry dict."""
+    lines = [ln for ln in chunk.splitlines() if ln.strip()]
+    if not lines:
+        return None
+    header_parts = lines[0].split("\x1f", 3)
+    if len(header_parts) < 4:
+        return None
+    full_hash, short_hash, iso_ts, subject = [p.strip() for p in header_parts]
+    changed_files = [ln.strip() for ln in lines[1:]]
+
+    entry: dict[str, Any] = {
+        "hash": full_hash,
+        "short": short_hash,
+        "timestamp": iso_ts,
+        "when": _relative_time(iso_ts, now=now),
+        "kind": "repo",
+        "register": "",
+        "title": "",
+        "summary": subject,
+        "note": "",
+        "word_count": 0,
+        "source": "",
+        "analyzed_by": "",
+        "model": "",
+        "corpus_file": "",
+        "pushed": full_hash not in unpushed_hashes,
+    }
+
+    voice_m = _VOICE_SUBJECT_RE.match(subject)
+    if not voice_m:
+        return entry
+
+    scope = voice_m.group("scope").strip()
+    rest = voice_m.group("rest").strip()
+
+    if scope == "consolidate":
+        entry["kind"] = "consolidate"
+        entry["title"] = "Consolidated corpus"
+        model_m = _CONSOLIDATE_MODEL_RE.match(rest)
+        if model_m:
+            entry["model"] = model_m.group("model").strip()
+            entry["summary"] = model_m.group("summary").strip()
+        else:
+            entry["summary"] = rest
+        return entry
+
+    entry["kind"] = "ingest"
+    entry["register"] = scope
+    ingest_m = _INGEST_REST_RE.match(rest)
+    if ingest_m:
+        entry["title"] = ingest_m.group("slug").strip()
+        entry["summary"] = ingest_m.group("summary").strip()
+    else:
+        entry["summary"] = rest
+
+    prefix = f"corpus/{scope}/"
+    for rel_path in changed_files:
+        if rel_path.startswith(prefix) and rel_path.endswith(".md"):
+            candidate = skill_dir / rel_path
+            if candidate.is_file():
+                entry["corpus_file"] = rel_path
+                meta = _read_corpus_metadata(candidate)
+                entry["note"] = meta["note"]
+                entry["word_count"] = meta["word_count"]
+                entry["source"] = meta["source"]
+                entry["analyzed_by"] = meta["analyzed_by"]
+                if meta["summary"]:
+                    entry["summary"] = meta["summary"]
+                break
+
+    return entry
+
+
+def _read_history(
+    skill_dir: Path,
+    params: dict[str, Any],
+    runner: SubprocessRunner,
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    """Read structured git commit history + corpus file metadata for the skill repository."""
+    try:
+        raw_limit = int(params.get("limit", 40))
+    except (TypeError, ValueError):
+        raw_limit = 40
+    limit = max(1, min(200, raw_limit))
+
+    rev_res = runner(["git", "-C", str(skill_dir), "rev-list", "@{u}..HEAD"])
+    if rev_res.returncode == 0:
+        upstream_known = True
+        unpushed_hashes = {ln.strip() for ln in (rev_res.stdout or "").splitlines() if ln.strip()}
+    else:
+        upstream_known = False
+        unpushed_hashes = set()
+
+    log_res = runner([
+        "git",
+        "-C",
+        str(skill_dir),
+        "log",
+        "-n",
+        str(limit),
+        "--no-merges",
+        "--name-only",
+        "--pretty=format:%x1e%H%x1f%h%x1f%aI%x1f%s",
+    ])
+    if log_res.returncode != 0:
+        err = (log_res.stderr or log_res.stdout or "git log failed").strip()[:260]
+        return {"ok": False, "error": f"Could not read history: {err}"}
+
+    entries: list[dict[str, Any]] = []
+    for chunk in (log_res.stdout or "").split("\x1e"):
+        if not chunk.strip():
+            continue
+        parsed = _parse_history_entry(chunk, skill_dir, unpushed_hashes, now=now)
+        if parsed is not None:
+            entries.append(parsed)
+
+    return {
+        "ok": True,
+        "entries": entries,
+        "unpushed_commits": len(unpushed_hashes),
+        "upstream_known": upstream_known,
+    }
 
 
 def _invoke_voice_cli(cmd: list[str], runner: SubprocessRunner) -> dict[str, Any]:

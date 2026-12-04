@@ -11,6 +11,8 @@ An **Omarchy 4 (Quattro)** Quickshell bar widget and floating keyboard panel (`i
   - **`AI Draft → My Edit`** — Paste the original AI draft alongside your edited final version so `agy` mines the exact AI buzzwords/clichés you deleted without polluting your authentic sentence-length baseline.
 - **Auto or Manual Register Routing:** Leave on `auto` for `agy` to classify (`school`, `rushed`, `professional`, `spoken`, `casual`, `poetry`, `ceremonial`), or pick one with a click.
 - **Dual Theme Engine:** Defaults to **Omarchy's native dynamic theme tokens** (`qs.Commons.Color` / `Style`) so switching your desktop theme updates the widget automatically, plus a 1-click **`Theme`** toggle inside the panel for **JAFC Neo-Brutalist Tactile Minimal** (`NB Dark` / `NB Light`).
+- **History View:** Git-backed timeline tab inside the panel showing captured samples, consolidations, context notes, word counts, relative timestamps, and `synced` / `local only` status.
+- **Sticky Timestamped Status Banner & Live Word Count:** Keeps your latest action result (with timestamp) visible without being overwritten by background status refreshes, and displays a live word count while writing or pasting.
 - **Offline-Resilient Git Sync:** Runs unit tests before committing, rebases & pushes to `origin/main`, and displays an `↑N` badge on your top bar if offline commits are waiting to sync.
 
 ---

@@ -26,6 +26,12 @@ Panel {
   property string selectedAgyModel: ""
   property string statusBanner: "Paste writing to capture instantly (0 tokens); click Consolidate to distill in batch."
   property bool statusIsError: false
+  property bool bannerSticky: false
+
+  // View & History state
+  property string view: "capture"
+  property var historyEntries: []
+  property bool historyLoading: false
 
   // Form state
   property string themeMode: String(setting("themeMode", "omarchy"))
@@ -49,6 +55,7 @@ Panel {
   function open() {
     root.controller.show()
     refreshStatus()
+    refreshHistory()
   }
 
   function close() {
@@ -77,6 +84,15 @@ Panel {
     statusProc.running = true
   }
 
+  function refreshHistory() {
+    if (historyProc.running) return
+    root.historyLoading = true
+    var params = baseParams()
+    params.limit = 40
+    historyProc.command = ["python3", root.bridgePath, "history", JSON.stringify(params)]
+    historyProc.running = true
+  }
+
   function pasteFromClipboard(targetBox) {
     if (clipProc.running) return
     root.clipboardTarget = targetBox
@@ -89,12 +105,14 @@ Panel {
     if (root.busy || finalTxt.length === 0) {
       if (finalTxt.length === 0) {
         root.statusIsError = true
+        root.bannerSticky = true
         root.statusBanner = "Paste or type your final writing sample first."
       }
       return
     }
     root.busy = true
     root.statusIsError = false
+    root.bannerSticky = true
     var useAgyNow = Boolean(setting("perPasteAgy", false))
     root.statusBanner = useAgyNow
       ? ("Distilling via " + (root.selectedAgyModel || "agy") + " & running unit tests...")
@@ -114,6 +132,7 @@ Panel {
     if (root.busy) return
     root.busy = true
     root.statusIsError = false
+    root.bannerSticky = true
     root.statusBanner = "Consolidating corpus via " + (root.selectedAgyModel || "lightest agy model") + "..."
     actionProc.command = ["python3", root.bridgePath, "consolidate", JSON.stringify(baseParams())]
     actionProc.running = true
@@ -123,6 +142,7 @@ Panel {
     if (root.busy) return
     root.busy = true
     root.statusIsError = false
+    root.bannerSticky = true
     root.statusBanner = "Rebasing and pushing queued commits to GitHub..."
     actionProc.command = ["python3", root.bridgePath, "sync", JSON.stringify(baseParams())]
     actionProc.running = true
@@ -141,12 +161,29 @@ Panel {
       root.unpushedCommits = Number(d.unpushed_commits || 0)
       root.agyAvailable = Boolean(d.agy_available)
       root.selectedAgyModel = String(d.selected_agy_model || "")
-      if (d.latest_summary && !root.statusIsError) {
-        root.statusBanner = "Last [" + (d.latest_register || "voice") + "]: " + d.latest_summary
-      }
     } catch (e) {
       root.skillOk = false
     }
+  }
+
+  function applyHistoryResponse(rawText) {
+    root.historyLoading = false
+    try {
+      var d = JSON.parse(String(rawText || "{}").trim())
+      if (!d.ok || !Array.isArray(d.entries)) return
+      root.historyEntries = d.entries
+      if (!root.bannerSticky && !root.statusIsError) {
+        for (var i = 0; i < d.entries.length; i++) {
+          var e = d.entries[i]
+          if (e && e.kind !== "repo") {
+            var scopeLabel = e.kind === "consolidate" ? "consolidate" : (e.register || "voice")
+            var whenPart = e.when ? (", " + e.when) : ""
+            root.statusBanner = "Last [" + scopeLabel + whenPart + "]: " + String(e.summary || "")
+            break
+          }
+        }
+      }
+    } catch (e) {}
   }
 
   function applyActionResponse(rawText) {
@@ -155,26 +192,31 @@ Panel {
       var d = JSON.parse(String(rawText || "{}").trim())
       if (!d.ok) {
         root.statusIsError = true
+        root.bannerSticky = true
         root.statusBanner = String(d.error || "Action failed.")
         return
       }
       root.statusIsError = false
+      root.bannerSticky = true
+      var tsPrefix = Qt.formatTime(new Date(), "h:mm AP") + " \u2014 "
       if (d.status === "ingested") {
         root.hasSamples = true
         root.unpushedCommits = Number(d.unpushed_commits || 0)
-        root.statusBanner = "[" + d.register + " | " + d.sync_status + "] " + d.learning_summary
+        root.statusBanner = tsPrefix + "[" + d.register + " | " + d.sync_status + "] " + d.learning_summary
         finalInput.text = ""
         aiDraftInput.text = ""
         noteInput.text = ""
       } else if (d.status === "duplicate") {
-        root.statusBanner = "Skipped duplicate: already saved in corpus/" + d.register + "."
+        root.statusBanner = tsPrefix + "Skipped duplicate: already saved in corpus/" + d.register + "."
       } else {
         root.unpushedCommits = Number(d.unpushed_commits || 0)
-        root.statusBanner = String(d.summary || d.detail || "Completed.")
+        root.statusBanner = tsPrefix + String(d.summary || d.detail || "Completed.")
       }
       refreshStatus()
+      refreshHistory()
     } catch (e) {
       root.statusIsError = true
+      root.bannerSticky = true
       root.statusBanner = "Unexpected CLI output: " + String(rawText || "").slice(0, 120)
     }
   }
@@ -182,6 +224,7 @@ Panel {
   Component.onCompleted: {
     root.themeMode = String(setting("themeMode", "omarchy"))
     refreshStatus()
+    refreshHistory()
   }
 
   Process {
@@ -189,6 +232,17 @@ Panel {
     stdout: StdioCollector {
       waitForEnd: true
       onStreamFinished: root.applyStatusResponse(text)
+    }
+  }
+
+  Process {
+    id: historyProc
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: root.applyHistoryResponse(text)
+    }
+    onExited: function(code) {
+      if (root.historyLoading) root.historyLoading = false
     }
   }
 
@@ -205,6 +259,7 @@ Panel {
             root.statusIsError = false
           } else {
             root.statusIsError = true
+            root.bannerSticky = true
             root.statusBanner = String(d.error || "Clipboard empty.")
           }
         } catch (e) {}
@@ -378,41 +433,305 @@ Panel {
             }
           }
 
-          // 2. Mode Switcher (My Raw Writing vs AI Draft -> My Edit)
+          // 1b. View Toggle (Capture vs History)
           Row {
             width: parent.width
             spacing: Style.space(8)
 
             ActionBtn {
-              label: "My Raw Writing"
-              selectedState: !root.diffMode
-              onTriggered: root.diffMode = false
+              label: "Capture"
+              selectedState: root.view === "capture"
+              onTriggered: root.view = "capture"
             }
 
             ActionBtn {
-              label: "AI Draft \u2192 My Edit"
-              selectedState: root.diffMode
-              onTriggered: root.diffMode = true
+              label: "History" + (root.historyEntries.length > 0 ? " (" + root.historyEntries.length + ")" : "")
+              selectedState: root.view === "history"
+              onTriggered: {
+                root.view = "history"
+                root.refreshHistory()
+              }
             }
           }
 
-          // 3. Optional Original AI Draft Box (Diff Mode)
+          // Capture View Wrapper (Sections 2-7)
           Column {
-            visible: root.diffMode
+            visible: root.view === "capture"
             width: parent.width
-            spacing: Style.space(6)
+            spacing: Style.space(12)
+
+            // 2. Mode Switcher (My Raw Writing vs AI Draft -> My Edit)
+            Row {
+              width: parent.width
+              spacing: Style.space(8)
+
+              ActionBtn {
+                label: "My Raw Writing"
+                selectedState: !root.diffMode
+                onTriggered: root.diffMode = false
+              }
+
+              ActionBtn {
+                label: "AI Draft \u2192 My Edit"
+                selectedState: root.diffMode
+                onTriggered: root.diffMode = true
+              }
+            }
+
+            // 3. Optional Original AI Draft Box (Diff Mode)
+            Column {
+              visible: root.diffMode
+              width: parent.width
+              spacing: Style.space(6)
+
+              Item {
+                width: parent.width
+                implicitHeight: Math.max(aiLabel.implicitHeight, pasteAiBtn.implicitHeight)
+
+                Text {
+                  id: aiLabel
+                  anchors.left: parent.left
+                  anchors.verticalCenter: parent.verticalCenter
+                  width: Math.max(Style.space(80), parent.width - pasteAiBtn.width - Style.space(10))
+                  elide: Text.ElideRight
+                  text: "Original AI Draft (before your edits)"
+                  color: root.pal.inkSecondary
+                  font.family: root.bar ? root.bar.fontFamily : Style.font.family
+                  font.pixelSize: Style.font.caption
+                  font.bold: true
+                }
+
+                ActionBtn {
+                  id: pasteAiBtn
+                  anchors.right: parent.right
+                  anchors.verticalCenter: parent.verticalCenter
+                  label: "Paste AI Draft"
+                  enabledState: !root.busy
+                  onTriggered: root.pasteFromClipboard("ai")
+                }
+              }
+
+              Rectangle {
+                width: parent.width
+                height: Style.space(84)
+                radius: root.pal.radiusControl
+                color: root.pal.bgSurface
+                border.width: aiDraftInput.activeFocus ? 2 : 1
+                border.color: aiDraftInput.activeFocus ? root.pal.accentPrimary : root.pal.divider
+
+                QQC.ScrollView {
+                  anchors.fill: parent
+                  anchors.margins: Style.space(8)
+                  clip: true
+
+                  QQC.TextArea {
+                    id: aiDraftInput
+                    placeholderText: "Paste what the AI originally generated..."
+                    placeholderTextColor: root.pal.inkMuted
+                    color: root.pal.inkPrimary
+                    wrapMode: TextEdit.Wrap
+                    leftPadding: Style.space(2)
+                    rightPadding: Style.space(2)
+                    topPadding: Style.space(2)
+                    bottomPadding: Style.space(2)
+                    font.family: root.bar ? root.bar.fontFamily : Style.font.family
+                    font.pixelSize: Style.font.bodySmall
+                    background: null
+                  }
+                }
+              }
+            }
+
+            // 4. Final Writing Sample Box
+            Column {
+              width: parent.width
+              spacing: Style.space(6)
+
+              Item {
+                width: parent.width
+                implicitHeight: Math.max(sampleLabel.implicitHeight, sampleBtnRow.implicitHeight)
+
+                Text {
+                  id: sampleLabel
+                  anchors.left: parent.left
+                  anchors.verticalCenter: parent.verticalCenter
+                  width: Math.max(Style.space(80), parent.width - sampleBtnRow.width - Style.space(10))
+                  elide: Text.ElideRight
+                  text: {
+                    var base = root.diffMode ? "My Final Version (rewritten)" : "My Writing Sample"
+                    var trimmed = String(finalInput.text || "").trim()
+                    if (trimmed.length === 0) return base
+                    var n = trimmed.split(/\s+/).length
+                    return base + " \u00b7 " + n + " words"
+                  }
+                  color: root.pal.inkSecondary
+                  font.family: root.bar ? root.bar.fontFamily : Style.font.family
+                  font.pixelSize: Style.font.caption
+                  font.bold: true
+                }
+
+                Row {
+                  id: sampleBtnRow
+                  anchors.right: parent.right
+                  anchors.verticalCenter: parent.verticalCenter
+                  spacing: Style.space(6)
+
+                  ActionBtn {
+                    label: "Paste Clipboard"
+                    enabledState: !root.busy
+                    onTriggered: root.pasteFromClipboard("final")
+                  }
+
+                  ActionBtn {
+                    label: "Clear"
+                    enabledState: !root.busy && (finalInput.text.length > 0 || aiDraftInput.text.length > 0 || noteInput.text.length > 0)
+                    onTriggered: {
+                      finalInput.text = ""
+                      aiDraftInput.text = ""
+                      noteInput.text = ""
+                    }
+                  }
+                }
+              }
+
+              Rectangle {
+                width: parent.width
+                height: root.diffMode ? Style.space(108) : Style.space(138)
+                radius: root.pal.radiusControl
+                color: root.pal.bgSurface
+                border.width: finalInput.activeFocus ? 2 : 1
+                border.color: finalInput.activeFocus ? root.pal.accentPrimary : root.pal.divider
+
+                QQC.ScrollView {
+                  anchors.fill: parent
+                  anchors.margins: Style.space(8)
+                  clip: true
+
+                  QQC.TextArea {
+                    id: finalInput
+                    placeholderText: "Paste an email, essay paragraph, talk excerpt, note, or poem you wrote... (Ctrl+Enter to submit)"
+                    placeholderTextColor: root.pal.inkMuted
+                    color: root.pal.inkPrimary
+                    wrapMode: TextEdit.Wrap
+                    leftPadding: Style.space(2)
+                    rightPadding: Style.space(2)
+                    topPadding: Style.space(2)
+                    bottomPadding: Style.space(2)
+                    font.family: root.bar ? root.bar.fontFamily : Style.font.family
+                    font.pixelSize: Style.font.bodySmall
+                    background: null
+                    Keys.onPressed: function(event) {
+                      if ((event.modifiers & Qt.ControlModifier) &&
+                          (event.key === Qt.Key_Return || event.key === Qt.Key_Enter)) {
+                        event.accepted = true
+                        root.submitSample()
+                      }
+                    }
+                  }
+                }
+              }
+            }
+
+            // 5. Register Selector Pills
+            Column {
+              width: parent.width
+              spacing: Style.space(6)
+
+              Text {
+                text: "Register"
+                color: root.pal.inkSecondary
+                font.family: root.bar ? root.bar.fontFamily : Style.font.family
+                font.pixelSize: Style.font.caption
+                font.bold: true
+              }
+
+              Flow {
+                width: parent.width
+                spacing: Style.space(6)
+
+                Repeater {
+                  model: root.registerOptions
+                  delegate: ActionBtn {
+                    required property string modelData
+                    label: modelData
+                    selectedState: root.selectedRegister === modelData
+                    enabledState: !root.busy
+                    onTriggered: root.selectedRegister = modelData
+                  }
+                }
+              }
+            }
+
+            // 6. Optional 1-line Context Note
+            Rectangle {
+              width: parent.width
+              implicitHeight: Math.max(Style.space(34), noteInput.implicitHeight + Style.space(8))
+              height: implicitHeight
+              radius: root.pal.radiusControl
+              color: root.pal.bgSurface
+              border.width: noteInput.activeFocus ? 2 : 1
+              border.color: noteInput.activeFocus ? root.pal.accentPrimary : root.pal.divider
+
+              QQC.TextField {
+                id: noteInput
+                anchors.fill: parent
+                leftPadding: Style.space(10)
+                rightPadding: Style.space(10)
+                topPadding: Style.space(6)
+                bottomPadding: Style.space(6)
+                verticalAlignment: TextInput.AlignVCenter
+                placeholderText: "Optional context note (e.g. ENG301 essay, recruiter email)"
+                placeholderTextColor: root.pal.inkMuted
+                color: root.pal.inkPrimary
+                font.family: root.bar ? root.bar.fontFamily : Style.font.family
+                font.pixelSize: Style.font.bodySmall
+                background: null
+                onAccepted: root.submitSample()
+              }
+            }
+
+            // 7. Action Buttons Row
+            Flow {
+              width: parent.width
+              spacing: Style.space(8)
+
+              ActionBtn {
+                label: root.busy ? "Processing\u2026" : "Learn & Sync"
+                primary: true
+                enabledState: !root.busy
+                onTriggered: root.submitSample()
+              }
+
+              ActionBtn {
+                label: "Consolidate"
+                enabledState: !root.busy && root.hasSamples
+                onTriggered: root.runConsolidate()
+              }
+
+              ActionBtn {
+                label: root.unpushedCommits > 0 ? "Sync Pending" : "Sync Git"
+                selectedState: root.unpushedCommits > 0
+                enabledState: !root.busy
+                onTriggered: root.runGitSync()
+              }
+            }
+          }
+
+          // History View
+          Column {
+            visible: root.view === "history"
+            width: parent.width
+            spacing: Style.space(8)
 
             Item {
               width: parent.width
-              implicitHeight: Math.max(aiLabel.implicitHeight, pasteAiBtn.implicitHeight)
+              implicitHeight: Math.max(historyHeaderText.implicitHeight, historyRefreshBtn.implicitHeight)
 
               Text {
-                id: aiLabel
+                id: historyHeaderText
                 anchors.left: parent.left
                 anchors.verticalCenter: parent.verticalCenter
-                width: Math.max(Style.space(80), parent.width - pasteAiBtn.width - Style.space(10))
-                elide: Text.ElideRight
-                text: "Original AI Draft (before your edits)"
+                text: "Recent activity"
                 color: root.pal.inkSecondary
                 font.family: root.bar ? root.bar.fontFamily : Style.font.family
                 font.pixelSize: Style.font.caption
@@ -420,211 +739,155 @@ Panel {
               }
 
               ActionBtn {
-                id: pasteAiBtn
+                id: historyRefreshBtn
                 anchors.right: parent.right
                 anchors.verticalCenter: parent.verticalCenter
-                label: "Paste AI Draft"
-                enabledState: !root.busy
-                onTriggered: root.pasteFromClipboard("ai")
+                label: root.historyLoading ? "Refreshing\u2026" : "Refresh"
+                enabledState: !root.historyLoading
+                onTriggered: root.refreshHistory()
               }
             }
 
             Rectangle {
               width: parent.width
-              height: Style.space(84)
+              height: Style.space(380)
               radius: root.pal.radiusControl
               color: root.pal.bgSurface
-              border.width: aiDraftInput.activeFocus ? 2 : 1
-              border.color: aiDraftInput.activeFocus ? root.pal.accentPrimary : root.pal.divider
+              border.width: 1
+              border.color: root.pal.divider
 
-              QQC.ScrollView {
+              ListView {
+                id: historyList
+                visible: root.historyEntries.length > 0
                 anchors.fill: parent
-                anchors.margins: Style.space(8)
+                anchors.margins: Style.space(6)
                 clip: true
-
-                QQC.TextArea {
-                  id: aiDraftInput
-                  placeholderText: "Paste what the AI originally generated..."
-                  placeholderTextColor: root.pal.inkMuted
-                  color: root.pal.inkPrimary
-                  wrapMode: TextEdit.Wrap
-                  leftPadding: Style.space(2)
-                  rightPadding: Style.space(2)
-                  topPadding: Style.space(2)
-                  bottomPadding: Style.space(2)
-                  font.family: root.bar ? root.bar.fontFamily : Style.font.family
-                  font.pixelSize: Style.font.bodySmall
-                  background: null
-                }
-              }
-            }
-          }
-
-          // 4. Final Writing Sample Box
-          Column {
-            width: parent.width
-            spacing: Style.space(6)
-
-            Item {
-              width: parent.width
-              implicitHeight: Math.max(sampleLabel.implicitHeight, sampleBtnRow.implicitHeight)
-
-              Text {
-                id: sampleLabel
-                anchors.left: parent.left
-                anchors.verticalCenter: parent.verticalCenter
-                width: Math.max(Style.space(80), parent.width - sampleBtnRow.width - Style.space(10))
-                elide: Text.ElideRight
-                text: root.diffMode ? "My Final Version (rewritten)" : "My Writing Sample"
-                color: root.pal.inkSecondary
-                font.family: root.bar ? root.bar.fontFamily : Style.font.family
-                font.pixelSize: Style.font.caption
-                font.bold: true
-              }
-
-              Row {
-                id: sampleBtnRow
-                anchors.right: parent.right
-                anchors.verticalCenter: parent.verticalCenter
                 spacing: Style.space(6)
+                boundsBehavior: Flickable.StopAtBounds
+                model: root.historyEntries
+                QQC.ScrollBar.vertical: QQC.ScrollBar {}
 
-                ActionBtn {
-                  label: "Paste Clipboard"
-                  enabledState: !root.busy
-                  onTriggered: root.pasteFromClipboard("final")
-                }
+                delegate: Rectangle {
+                  id: historyCard
+                  required property var modelData
+                  property bool expanded: false
 
-                ActionBtn {
-                  label: "Clear"
-                  enabledState: !root.busy && (finalInput.text.length > 0 || aiDraftInput.text.length > 0)
-                  onTriggered: {
-                    finalInput.text = ""
-                    aiDraftInput.text = ""
-                    noteInput.text = ""
-                  }
-                }
-              }
-            }
+                  readonly property string entryKind: String((modelData && modelData.kind) || "repo")
+                  readonly property string entryRegister: String((modelData && modelData.register) || "")
+                  readonly property string entryModel: String((modelData && modelData.model) || "")
+                  readonly property string entrySummary: String((modelData && modelData.summary) || "")
+                  readonly property string entryNote: String((modelData && modelData.note) || "")
+                  readonly property int entryWords: Number((modelData && modelData.word_count) || 0)
+                  readonly property string entryWhen: String((modelData && modelData.when) || "")
+                  readonly property string entryShort: String((modelData && modelData.short) || "")
+                  readonly property bool entryPushed: Boolean(modelData && modelData.pushed)
 
-            Rectangle {
-              width: parent.width
-              height: root.diffMode ? Style.space(108) : Style.space(138)
-              radius: root.pal.radiusControl
-              color: root.pal.bgSurface
-              border.width: finalInput.activeFocus ? 2 : 1
-              border.color: finalInput.activeFocus ? root.pal.accentPrimary : root.pal.divider
+                  width: ListView.view ? ListView.view.width : 0
+                  implicitHeight: cardCol.implicitHeight + Style.space(16)
+                  height: implicitHeight
+                  radius: root.pal.radiusControl
+                  color: root.pal.bgMuted
+                  border.width: 1
+                  border.color: root.pal.divider
 
-              QQC.ScrollView {
-                anchors.fill: parent
-                anchors.margins: Style.space(8)
-                clip: true
+                  Column {
+                    id: cardCol
+                    x: Style.space(8)
+                    y: Style.space(8)
+                    width: parent.width - Style.space(16)
+                    spacing: Style.space(4)
 
-                QQC.TextArea {
-                  id: finalInput
-                  placeholderText: "Paste an email, essay paragraph, talk excerpt, note, or poem you wrote... (Ctrl+Enter to submit)"
-                  placeholderTextColor: root.pal.inkMuted
-                  color: root.pal.inkPrimary
-                  wrapMode: TextEdit.Wrap
-                  leftPadding: Style.space(2)
-                  rightPadding: Style.space(2)
-                  topPadding: Style.space(2)
-                  bottomPadding: Style.space(2)
-                  font.family: root.bar ? root.bar.fontFamily : Style.font.family
-                  font.pixelSize: Style.font.bodySmall
-                  background: null
-                  Keys.onPressed: function(event) {
-                    if ((event.modifiers & Qt.ControlModifier) &&
-                        (event.key === Qt.Key_Return || event.key === Qt.Key_Enter)) {
-                      event.accepted = true
-                      root.submitSample()
+                    Text {
+                      width: parent.width
+                      elide: Text.ElideRight
+                      font.family: root.bar ? root.bar.fontFamily : Style.font.family
+                      font.pixelSize: Style.font.caption
+                      font.bold: true
+                      color: {
+                        if (historyCard.entryKind === "consolidate") return root.pal.accentSky
+                        if (historyCard.entryKind === "ingest") return root.pal.accentPrimary
+                        return root.pal.inkMuted
+                      }
+                      text: {
+                        var badge = "REPO"
+                        if (historyCard.entryKind === "consolidate") {
+                          badge = "CONSOLIDATE" + (historyCard.entryModel ? " \u00b7 " + historyCard.entryModel : "")
+                        } else if (historyCard.entryKind === "ingest") {
+                          badge = (historyCard.entryRegister || "VOICE").toUpperCase()
+                        }
+                        if (historyCard.entryWords > 0) {
+                          badge += " \u00b7 " + historyCard.entryWords + " words"
+                        }
+                        return badge
+                      }
+                    }
+
+                    Text {
+                      width: parent.width
+                      text: historyCard.entrySummary
+                      color: root.pal.inkPrimary
+                      font.family: root.bar ? root.bar.fontFamily : Style.font.family
+                      font.pixelSize: Style.font.bodySmall
+                      wrapMode: Text.WordWrap
+                      maximumLineCount: historyCard.expanded ? 50 : 2
+                      elide: Text.ElideRight
+                    }
+
+                    Text {
+                      visible: historyCard.entryNote.length > 0
+                      width: parent.width
+                      text: "Note: " + historyCard.entryNote
+                      color: root.pal.inkSecondary
+                      font.family: root.bar ? root.bar.fontFamily : Style.font.family
+                      font.pixelSize: Style.font.caption
+                      font.italic: true
+                      wrapMode: Text.WordWrap
+                      maximumLineCount: historyCard.expanded ? 12 : 1
+                      elide: Text.ElideRight
+                    }
+
+                    Row {
+                      width: parent.width
+                      spacing: 0
+
+                      Text {
+                        text: historyCard.entryWhen + " \u2022 " + historyCard.entryShort + " \u2022 "
+                        color: root.pal.inkMuted
+                        font.family: root.bar ? root.bar.fontFamily : Style.font.family
+                        font.pixelSize: Style.font.caption
+                      }
+
+                      Text {
+                        text: historyCard.entryPushed ? "synced" : "local only"
+                        color: historyCard.entryPushed ? root.pal.accentGreen : root.pal.warning
+                        font.family: root.bar ? root.bar.fontFamily : Style.font.family
+                        font.pixelSize: Style.font.caption
+                        font.bold: true
+                      }
                     }
                   }
+
+                  MouseArea {
+                    anchors.fill: parent
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: historyCard.expanded = !historyCard.expanded
+                  }
                 }
               }
-            }
-          }
 
-          // 5. Register Selector Pills
-          Column {
-            width: parent.width
-            spacing: Style.space(6)
-
-            Text {
-              text: "Register"
-              color: root.pal.inkSecondary
-              font.family: root.bar ? root.bar.fontFamily : Style.font.family
-              font.pixelSize: Style.font.caption
-              font.bold: true
-            }
-
-            Flow {
-              width: parent.width
-              spacing: Style.space(6)
-
-              Repeater {
-                model: root.registerOptions
-                delegate: ActionBtn {
-                  required property string modelData
-                  label: modelData
-                  selectedState: root.selectedRegister === modelData
-                  enabledState: !root.busy
-                  onTriggered: root.selectedRegister = modelData
-                }
+              Text {
+                visible: root.historyEntries.length === 0
+                anchors.centerIn: parent
+                width: parent.width - Style.space(32)
+                horizontalAlignment: Text.AlignHCenter
+                wrapMode: Text.WordWrap
+                color: root.pal.inkMuted
+                font.family: root.bar ? root.bar.fontFamily : Style.font.family
+                font.pixelSize: Style.font.bodySmall
+                text: root.historyLoading
+                  ? "Loading history\u2026"
+                  : "No history yet \u2014 capture a sample to get started."
               }
-            }
-          }
-
-          // 6. Optional 1-line Context Note
-          Rectangle {
-            width: parent.width
-            implicitHeight: Math.max(Style.space(34), noteInput.implicitHeight + Style.space(8))
-            height: implicitHeight
-            radius: root.pal.radiusControl
-            color: root.pal.bgSurface
-            border.width: noteInput.activeFocus ? 2 : 1
-            border.color: noteInput.activeFocus ? root.pal.accentPrimary : root.pal.divider
-
-            QQC.TextField {
-              id: noteInput
-              anchors.fill: parent
-              leftPadding: Style.space(10)
-              rightPadding: Style.space(10)
-              topPadding: Style.space(6)
-              bottomPadding: Style.space(6)
-              verticalAlignment: TextInput.AlignVCenter
-              placeholderText: "Optional context note (e.g. ENG301 essay, recruiter email)"
-              placeholderTextColor: root.pal.inkMuted
-              color: root.pal.inkPrimary
-              font.family: root.bar ? root.bar.fontFamily : Style.font.family
-              font.pixelSize: Style.font.bodySmall
-              background: null
-              onAccepted: root.submitSample()
-            }
-          }
-
-          // 7. Action Buttons Row
-          Flow {
-            width: parent.width
-            spacing: Style.space(8)
-
-            ActionBtn {
-              label: root.busy ? "Processing\u2026" : "Learn & Sync"
-              primary: true
-              enabledState: !root.busy
-              onTriggered: root.submitSample()
-            }
-
-            ActionBtn {
-              label: "Consolidate"
-              enabledState: !root.busy && root.hasSamples
-              onTriggered: root.runConsolidate()
-            }
-
-            ActionBtn {
-              label: root.unpushedCommits > 0 ? "Sync Pending" : "Sync Git"
-              selectedState: root.unpushedCommits > 0
-              enabledState: !root.busy
-              onTriggered: root.runGitSync()
             }
           }
 

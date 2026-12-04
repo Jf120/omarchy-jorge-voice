@@ -1,5 +1,6 @@
 """Unit tests for Omarchy bridge.py skill discovery and command dispatch."""
 
+from datetime import datetime, timezone
 import json
 from pathlib import Path
 import subprocess
@@ -100,6 +101,83 @@ class BridgeTests(unittest.TestCase):
             self.assertEqual(res["register"], "professional")
             self.assertEqual(len(captured_cmds), 1)
             self.assertIn("--payload-json", captured_cmds[0])
+
+    def test_history_parses_consolidate_ingest_and_repo_commits(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            fake_home = Path(tmpdir)
+            skill_dir = fake_home / ".gemini" / "config" / "skills" / "jorge-writing-voice"
+            corpus_casual = skill_dir / "corpus" / "casual"
+            (skill_dir / "scripts").mkdir(parents=True)
+            corpus_casual.mkdir(parents=True)
+            (skill_dir / "SKILL.md").write_text("---\nname: jorge-writing-voice\n---\n", encoding="utf-8")
+            (skill_dir / "scripts" / "voice_cli.py").write_text("# stub\n", encoding="utf-8")
+
+            sample_rel = "corpus/casual/2026-12-04-eng301-reply-abc123.md"
+            (skill_dir / sample_rel).write_text(
+                "---\n"
+                "id: 2026-12-04-eng301-reply-abc123\n"
+                "register: casual\n"
+                "source: ai_edited\n"
+                "word_count: 70\n"
+                "analyzed_by: local_zero_token\n"
+                'note: "ENG301 reply"\n'
+                "---\n\n"
+                "## Extracted Learnings\n\n"
+                "- **Summary:** Saved 70-word casual (ai_edited) sample (0 tokens).\n",
+                encoding="utf-8",
+            )
+
+            cons_hash = "1111111111111111111111111111111111111111"
+            ingest_hash = "2222222222222222222222222222222222222222"
+            docs_hash = "3333333333333333333333333333333333333333"
+
+            canned_log = (
+                f"\x1e{cons_hash}\x1f1111111\x1f2026-12-04T21:10:00+00:00\x1f"
+                "voice(consolidate): [gemini-4-hydrogen-low] Audited 12 writing samples across casual\n"
+                "references/voice-profile.md\n"
+                f"\x1e{ingest_hash}\x1f2222222\x1f2026-12-04T20:45:00+00:00\x1f"
+                "voice(casual): learn from eng301-reply — Saved 70-word casual (ai_edited) samp\n"
+                f"{sample_rel}\n"
+                f"\x1e{docs_hash}\x1f3333333\x1f2026-12-03T18:00:00+00:00\x1f"
+                "docs(school): add natural framing rules\n"
+                "references/register-guides.md\n"
+            )
+
+            def fake_runner(cmd: list[str]) -> subprocess.CompletedProcess[str]:
+                if "rev-list" in cmd:
+                    return subprocess.CompletedProcess(cmd, 0, stdout=f"{ingest_hash}\n", stderr="")
+                if "log" in cmd:
+                    return subprocess.CompletedProcess(cmd, 0, stdout=canned_log, stderr="")
+                return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="unexpected")
+
+            fixed_now = datetime(2026, 12, 4, 21, 15, 0, tzinfo=timezone.utc)
+            res = handle_command("history", {"limit": 10}, home=fake_home, runner=fake_runner, now=fixed_now)
+            self.assertTrue(res["ok"])
+            self.assertTrue(res["upstream_known"])
+            self.assertEqual(res["unpushed_commits"], 1)
+            entries = res["entries"]
+            self.assertEqual(len(entries), 3)
+
+            self.assertEqual(entries[0]["kind"], "consolidate")
+            self.assertEqual(entries[0]["model"], "gemini-4-hydrogen-low")
+            self.assertEqual(entries[0]["title"], "Consolidated corpus")
+            self.assertTrue(entries[0]["pushed"])
+            self.assertTrue(entries[0]["when"])
+
+            self.assertEqual(entries[1]["kind"], "ingest")
+            self.assertEqual(entries[1]["register"], "casual")
+            self.assertEqual(entries[1]["note"], "ENG301 reply")
+            self.assertEqual(entries[1]["word_count"], 70)
+            self.assertEqual(entries[1]["source"], "ai_edited")
+            self.assertEqual(entries[1]["summary"], "Saved 70-word casual (ai_edited) sample (0 tokens).")
+            self.assertEqual(entries[1]["corpus_file"], sample_rel)
+            self.assertFalse(entries[1]["pushed"])
+            self.assertTrue(entries[1]["when"])
+
+            self.assertEqual(entries[2]["kind"], "repo")
+            self.assertEqual(entries[2]["summary"], "docs(school): add natural framing rules")
+            self.assertTrue(entries[2]["pushed"])
+            self.assertTrue(entries[2]["when"])
 
 
 if __name__ == "__main__":
