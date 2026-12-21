@@ -27,6 +27,8 @@ Panel {
   property string statusBanner: "Paste writing to capture instantly (0 tokens); click Consolidate to distill in batch."
   property bool statusIsError: false
   property bool bannerSticky: false
+  property string lastActionStderr: ""
+  property bool actionHandled: false
 
   // View & History state
   property string view: "capture"
@@ -39,9 +41,20 @@ Panel {
   property string selectedRegister: "auto"
   property string clipboardTarget: "final"
 
+  // Check Voice state
+  property string checkRegister: "school"
+  property bool checkIgnoreQuotes: true
+  property bool checkBusy: false
+  property var checkResult: null
+  property string checkStderr: ""
+  property bool checkHandled: false
+
   readonly property var pal: ThemeTokens.palette(themeMode, Commons.Color)
   readonly property var registerOptions: [
     "auto", "school", "rushed", "professional", "spoken", "casual", "poetry", "ceremonial"
+  ]
+  readonly property var checkRegisterOptions: [
+    "school", "rushed", "professional", "spoken", "casual", "poetry", "ceremonial"
   ]
 
   readonly property string subtitleStatus: {
@@ -113,6 +126,8 @@ Panel {
     root.busy = true
     root.statusIsError = false
     root.bannerSticky = true
+    root.lastActionStderr = ""
+    root.actionHandled = false
     var useAgyNow = Boolean(setting("perPasteAgy", false))
     root.statusBanner = useAgyNow
       ? ("Distilling via " + (root.selectedAgyModel || "agy") + " & running unit tests...")
@@ -133,6 +148,8 @@ Panel {
     root.busy = true
     root.statusIsError = false
     root.bannerSticky = true
+    root.lastActionStderr = ""
+    root.actionHandled = false
     root.statusBanner = "Consolidating corpus via " + (root.selectedAgyModel || "lightest agy model") + "..."
     actionProc.command = ["python3", root.bridgePath, "consolidate", JSON.stringify(baseParams())]
     actionProc.running = true
@@ -143,9 +160,75 @@ Panel {
     root.busy = true
     root.statusIsError = false
     root.bannerSticky = true
+    root.lastActionStderr = ""
+    root.actionHandled = false
     root.statusBanner = "Rebasing and pushing queued commits to GitHub..."
     actionProc.command = ["python3", root.bridgePath, "sync", JSON.stringify(baseParams())]
     actionProc.running = true
+  }
+
+  function runVoiceCheck() {
+    var draftTxt = String(checkInput.text || "").trim()
+    if (root.checkBusy || draftTxt.length === 0) {
+      if (draftTxt.length === 0) {
+        root.statusIsError = true
+        root.bannerSticky = true
+        root.statusBanner = "Paste or type a draft to check first."
+      }
+      return
+    }
+    var payload = baseParams()
+    payload.text = draftTxt
+    payload.register = root.checkRegister
+    payload.ignore_quotes = root.checkIgnoreQuotes
+    var rawTarget = String(checkTargetWordsInput.text || "").trim()
+    if (rawTarget.length > 0) {
+      var parsedTarget = parseInt(rawTarget, 10)
+      if (isNaN(parsedTarget) || parsedTarget <= 0 || String(parsedTarget) !== rawTarget) {
+        root.statusIsError = true
+        root.bannerSticky = true
+        root.statusBanner = "Target words must be a positive integer."
+        return
+      }
+      payload.target_words = parsedTarget
+    }
+
+    root.checkBusy = true
+    root.checkStderr = ""
+    root.checkHandled = false
+    root.statusIsError = false
+    root.bannerSticky = true
+    root.statusBanner = "Checking draft against " + root.checkRegister + " voice (0 tokens)..."
+    checkProc.command = ["python3", root.bridgePath, "check", JSON.stringify(payload)]
+    checkProc.running = true
+  }
+
+  function applyCheckResponse(rawText) {
+    root.checkHandled = true
+    root.checkBusy = false
+    try {
+      var d = JSON.parse(String(rawText || "{}").trim())
+      if (!d.ok) {
+        root.checkResult = null
+        root.statusIsError = true
+        root.bannerSticky = true
+        root.statusBanner = String(d.error || "Voice check failed.")
+        return
+      }
+      root.checkResult = d
+      root.statusIsError = !Boolean(d.passed)
+      root.bannerSticky = true
+      var wordCount = (d.metrics && d.metrics.word_count !== undefined) ? d.metrics.word_count : 0
+      var warnCount = Array.isArray(d.warnings) ? d.warnings.length : 0
+      root.statusBanner = d.passed
+        ? ("Voice Check [" + d.register + "]: PASS (" + wordCount + " words)")
+        : ("Voice Check [" + d.register + "]: " + warnCount + " warning(s) found")
+    } catch (e) {
+      root.checkResult = null
+      root.statusIsError = true
+      root.bannerSticky = true
+      root.statusBanner = "Unexpected check output: " + String(rawText || "").slice(0, 120)
+    }
   }
 
   function applyStatusResponse(rawText) {
@@ -187,6 +270,7 @@ Panel {
   }
 
   function applyActionResponse(rawText) {
+    root.actionHandled = true
     root.busy = false
     try {
       var d = JSON.parse(String(rawText || "{}").trim())
@@ -255,6 +339,7 @@ Panel {
           var d = JSON.parse(String(text || "{}").trim())
           if (d.ok) {
             if (root.clipboardTarget === "ai") aiDraftInput.text = String(d.text || "")
+            else if (root.clipboardTarget === "check") checkInput.text = String(d.text || "")
             else finalInput.text = String(d.text || "")
             root.statusIsError = false
           } else {
@@ -273,8 +358,42 @@ Panel {
       waitForEnd: true
       onStreamFinished: root.applyActionResponse(text)
     }
+    stderr: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: root.lastActionStderr = String(text || "").trim()
+    }
     onExited: function(code) {
       if (root.busy) root.busy = false
+      if (!root.actionHandled && code !== 0) {
+        root.statusIsError = true
+        root.bannerSticky = true
+        root.statusBanner = root.lastActionStderr.length > 0
+          ? ("Error: " + root.lastActionStderr.slice(0, 220))
+          : ("Action failed (exit code " + code + ").")
+      }
+    }
+  }
+
+  Process {
+    id: checkProc
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: root.applyCheckResponse(text)
+    }
+    stderr: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: root.checkStderr = String(text || "").trim()
+    }
+    onExited: function(code) {
+      if (root.checkBusy) root.checkBusy = false
+      if (!root.checkHandled && code !== 0) {
+        root.checkResult = null
+        root.statusIsError = true
+        root.bannerSticky = true
+        root.statusBanner = root.checkStderr.length > 0
+          ? ("Check error: " + root.checkStderr.slice(0, 220))
+          : ("Voice check failed (exit code " + code + ").")
+      }
     }
   }
 
@@ -433,7 +552,7 @@ Panel {
             }
           }
 
-          // 1b. View Toggle (Capture vs History)
+          // 1b. View Toggle (Capture vs Check vs History)
           Row {
             width: parent.width
             spacing: Style.space(8)
@@ -442,6 +561,12 @@ Panel {
               label: "Capture"
               selectedState: root.view === "capture"
               onTriggered: root.view = "capture"
+            }
+
+            ActionBtn {
+              label: "Check"
+              selectedState: root.view === "check"
+              onTriggered: root.view = "check"
             }
 
             ActionBtn {
@@ -713,6 +838,253 @@ Panel {
                 selectedState: root.unpushedCommits > 0
                 enabledState: !root.busy
                 onTriggered: root.runGitSync()
+              }
+            }
+          }
+
+          // Check Voice View (0-token local lint)
+          Column {
+            visible: root.view === "check"
+            width: parent.width
+            spacing: Style.space(12)
+
+            Column {
+              width: parent.width
+              spacing: Style.space(6)
+
+              Item {
+                width: parent.width
+                implicitHeight: Math.max(checkLabel.implicitHeight, checkBtnRow.implicitHeight)
+
+                Text {
+                  id: checkLabel
+                  anchors.left: parent.left
+                  anchors.verticalCenter: parent.verticalCenter
+                  width: Math.max(Style.space(80), parent.width - checkBtnRow.width - Style.space(10))
+                  elide: Text.ElideRight
+                  text: {
+                    var base = "Draft to Check"
+                    var trimmed = String(checkInput.text || "").trim()
+                    if (trimmed.length === 0) return base
+                    var n = trimmed.split(/\s+/).length
+                    return base + " \u00b7 " + n + " words"
+                  }
+                  color: root.pal.inkSecondary
+                  font.family: root.bar ? root.bar.fontFamily : Style.font.family
+                  font.pixelSize: Style.font.caption
+                  font.bold: true
+                }
+
+                Row {
+                  id: checkBtnRow
+                  anchors.right: parent.right
+                  anchors.verticalCenter: parent.verticalCenter
+                  spacing: Style.space(6)
+
+                  ActionBtn {
+                    label: "Paste Clipboard"
+                    enabledState: !root.checkBusy
+                    onTriggered: root.pasteFromClipboard("check")
+                  }
+
+                  ActionBtn {
+                    label: "Clear"
+                    enabledState: !root.checkBusy && (checkInput.text.length > 0 || checkTargetWordsInput.text.length > 0 || root.checkResult !== null)
+                    onTriggered: {
+                      checkInput.text = ""
+                      checkTargetWordsInput.text = ""
+                      root.checkResult = null
+                    }
+                  }
+                }
+              }
+
+              Rectangle {
+                width: parent.width
+                height: Style.space(138)
+                radius: root.pal.radiusControl
+                color: root.pal.bgSurface
+                border.width: checkInput.activeFocus ? 2 : 1
+                border.color: checkInput.activeFocus ? root.pal.accentPrimary : root.pal.divider
+
+                QQC.ScrollView {
+                  anchors.fill: parent
+                  anchors.margins: Style.space(8)
+                  clip: true
+
+                  QQC.TextArea {
+                    id: checkInput
+                    placeholderText: "Paste a Canvas discussion post, essay section, or email to lint locally... (Ctrl+Enter to check)"
+                    placeholderTextColor: root.pal.inkMuted
+                    color: root.pal.inkPrimary
+                    wrapMode: TextEdit.Wrap
+                    leftPadding: Style.space(2)
+                    rightPadding: Style.space(2)
+                    topPadding: Style.space(2)
+                    bottomPadding: Style.space(2)
+                    font.family: root.bar ? root.bar.fontFamily : Style.font.family
+                    font.pixelSize: Style.font.bodySmall
+                    background: null
+                    Keys.onPressed: function(event) {
+                      if ((event.modifiers & Qt.ControlModifier) &&
+                          (event.key === Qt.Key_Return || event.key === Qt.Key_Enter)) {
+                        event.accepted = true
+                        root.runVoiceCheck()
+                      }
+                    }
+                  }
+                }
+              }
+            }
+
+            Column {
+              width: parent.width
+              spacing: Style.space(6)
+
+              Text {
+                text: "Register"
+                color: root.pal.inkSecondary
+                font.family: root.bar ? root.bar.fontFamily : Style.font.family
+                font.pixelSize: Style.font.caption
+                font.bold: true
+              }
+
+              Flow {
+                width: parent.width
+                spacing: Style.space(6)
+
+                Repeater {
+                  model: root.checkRegisterOptions
+                  delegate: ActionBtn {
+                    required property string modelData
+                    label: modelData
+                    selectedState: root.checkRegister === modelData
+                    enabledState: !root.checkBusy
+                    onTriggered: {
+                      root.checkRegister = modelData
+                      root.checkIgnoreQuotes = (modelData === "school" || modelData === "rushed")
+                    }
+                  }
+                }
+              }
+            }
+
+            Flow {
+              width: parent.width
+              spacing: Style.space(8)
+
+              ActionBtn {
+                label: "Ignore Quotes"
+                selectedState: root.checkIgnoreQuotes
+                enabledState: !root.checkBusy
+                onTriggered: root.checkIgnoreQuotes = !root.checkIgnoreQuotes
+              }
+
+              Rectangle {
+                width: Style.space(120)
+                implicitHeight: Math.max(Style.space(30), checkTargetWordsInput.implicitHeight + Style.space(6))
+                height: implicitHeight
+                radius: root.pal.radiusControl
+                color: root.pal.bgSurface
+                border.width: checkTargetWordsInput.activeFocus ? 2 : 1
+                border.color: checkTargetWordsInput.activeFocus ? root.pal.accentPrimary : root.pal.divider
+
+                QQC.TextField {
+                  id: checkTargetWordsInput
+                  anchors.fill: parent
+                  leftPadding: Style.space(8)
+                  rightPadding: Style.space(8)
+                  topPadding: Style.space(4)
+                  bottomPadding: Style.space(4)
+                  verticalAlignment: TextInput.AlignVCenter
+                  placeholderText: "Target words"
+                  placeholderTextColor: root.pal.inkMuted
+                  color: root.pal.inkPrimary
+                  font.family: root.bar ? root.bar.fontFamily : Style.font.family
+                  font.pixelSize: Style.font.bodySmall
+                  background: null
+                  onAccepted: root.runVoiceCheck()
+                }
+              }
+
+              ActionBtn {
+                label: root.checkBusy ? "Checking\u2026" : "Check Voice"
+                primary: true
+                enabledState: !root.checkBusy
+                onTriggered: root.runVoiceCheck()
+              }
+            }
+
+            Rectangle {
+              visible: root.checkResult !== null
+              width: parent.width
+              implicitHeight: checkResultCol.implicitHeight + Style.space(16)
+              radius: root.pal.radiusControl
+              color: root.pal.bgSurface
+              border.width: 1
+              border.color: (root.checkResult && !root.checkResult.passed) ? root.pal.accentRed : root.pal.accentGreen
+
+              Column {
+                id: checkResultCol
+                x: Style.space(10)
+                y: Style.space(8)
+                width: parent.width - Style.space(20)
+                spacing: Style.space(5)
+
+                Text {
+                  width: parent.width
+                  text: {
+                    if (!root.checkResult) return ""
+                    var verdict = root.checkResult.passed ? "PASS" : "WARNINGS FOUND"
+                    return verdict + " \u2022 " + String(root.checkResult.register || root.checkRegister)
+                  }
+                  color: (root.checkResult && !root.checkResult.passed) ? root.pal.accentRed : root.pal.accentGreen
+                  font.family: root.bar ? root.bar.fontFamily : Style.font.family
+                  font.pixelSize: Style.font.caption
+                  font.bold: true
+                }
+
+                Text {
+                  width: parent.width
+                  wrapMode: Text.WordWrap
+                  text: {
+                    var m = root.checkResult && root.checkResult.metrics
+                    if (!m) return ""
+                    return "Words: " + m.word_count
+                      + " | Avg/Med: " + m.avg_sentence_words + "/" + m.median_sentence_words
+                      + " | Contractions: " + m.contraction_count
+                      + " | Em-dashes: " + m.em_dash_count
+                  }
+                  color: root.pal.inkSecondary
+                  font.family: root.bar ? root.bar.fontFamily : Style.font.family
+                  font.pixelSize: Style.font.caption
+                }
+
+                Repeater {
+                  model: (root.checkResult && Array.isArray(root.checkResult.warnings)) ? root.checkResult.warnings : []
+                  delegate: Text {
+                    required property string modelData
+                    width: checkResultCol.width
+                    wrapMode: Text.WordWrap
+                    text: "[!] " + modelData
+                    color: root.pal.accentRed
+                    font.family: root.bar ? root.bar.fontFamily : Style.font.family
+                    font.pixelSize: Style.font.caption
+                  }
+                }
+
+                Repeater {
+                  model: (root.checkResult && Array.isArray(root.checkResult.notes)) ? root.checkResult.notes : []
+                  delegate: Text {
+                    required property string modelData
+                    width: checkResultCol.width
+                    wrapMode: Text.WordWrap
+                    text: "[~] " + modelData
+                    color: root.pal.inkSecondary
+                    font.family: root.bar ? root.bar.fontFamily : Style.font.family
+                    font.pixelSize: Style.font.caption
+                  }
+                }
               }
             }
           }

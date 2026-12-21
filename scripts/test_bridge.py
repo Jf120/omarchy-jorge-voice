@@ -25,6 +25,18 @@ class BridgeTests(unittest.TestCase):
             self.assertEqual(found, skill_dir.resolve())
             self.assertEqual(state, "ready")
 
+    def test_discovers_documents_projects_skill_dir(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            fake_home = Path(tmpdir)
+            skill_dir = fake_home / "Documents" / "projects" / "jorge-writing-voice"
+            (skill_dir / "scripts").mkdir(parents=True)
+            (skill_dir / "SKILL.md").write_text("---\nname: jorge-writing-voice\n---\n", encoding="utf-8")
+            (skill_dir / "scripts" / "voice_cli.py").write_text("# stub\n", encoding="utf-8")
+
+            found, state = discover_skill_dir(home=fake_home)
+            self.assertEqual(found, skill_dir.resolve())
+            self.assertEqual(state, "ready")
+
     def test_detects_outdated_skill_checkout_and_allows_sync_pull(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             fake_home = Path(tmpdir)
@@ -178,6 +190,80 @@ class BridgeTests(unittest.TestCase):
             self.assertEqual(entries[2]["summary"], "docs(school): add natural framing rules")
             self.assertTrue(entries[2]["pushed"])
             self.assertTrue(entries[2]["when"])
+
+    def test_check_action_runs_check_voice_and_returns_warnings_as_ok_true(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            fake_home = Path(tmpdir)
+            skill_dir = fake_home / ".gemini" / "config" / "skills" / "jorge-writing-voice"
+            (skill_dir / "scripts").mkdir(parents=True)
+            (skill_dir / "SKILL.md").write_text("---\nname: jorge-writing-voice\n---\n", encoding="utf-8")
+            (skill_dir / "scripts" / "voice_cli.py").write_text("# stub\n", encoding="utf-8")
+            (skill_dir / "scripts" / "check_voice.py").write_text("# stub\n", encoding="utf-8")
+
+            captured_cmd: list[str] = []
+            seen_tmp_path: Path | None = None
+
+            def fake_runner(cmd: list[str]) -> subprocess.CompletedProcess[str]:
+                nonlocal captured_cmd, seen_tmp_path
+                captured_cmd = cmd
+                seen_tmp_path = Path(cmd[2])
+                self.assertTrue(seen_tmp_path.is_file())
+                payload = {
+                    "register": "school",
+                    "passed": False,
+                    "metrics": {
+                        "word_count": 10,
+                        "sentence_count": 1,
+                        "avg_sentence_words": 10.0,
+                        "median_sentence_words": 10.0,
+                        "contraction_count": 0,
+                        "question_count": 0,
+                        "parenthetical_count": 0,
+                        "ai_buzzwords": ["delve"],
+                        "em_dash_count": 0,
+                    },
+                    "warnings": ["Avoid AI/over-formal words/phrases: delve"],
+                    "notes": [],
+                }
+                return subprocess.CompletedProcess(cmd, 1, stdout=json.dumps(payload), stderr="")
+
+            res = handle_command(
+                "check",
+                {
+                    "text": "Moreover, we should delve into this topic right now.",
+                    "register": "school",
+                    "ignore_quotes": True,
+                    "target_words": 200,
+                },
+                home=fake_home,
+                runner=fake_runner,
+            )
+            self.assertTrue(res["ok"])
+            self.assertFalse(res["passed"])
+            self.assertEqual(res["warnings"], ["Avoid AI/over-formal words/phrases: delve"])
+            self.assertIn("check_voice.py", captured_cmd[1])
+            self.assertIn("--register", captured_cmd)
+            self.assertIn("school", captured_cmd)
+            self.assertIn("--json", captured_cmd)
+            self.assertIn("--ignore-quotes", captured_cmd)
+            self.assertIn("--target-words", captured_cmd)
+            self.assertIn("200", captured_cmd)
+            self.assertIsNotNone(seen_tmp_path)
+            assert seen_tmp_path is not None
+            self.assertFalse(seen_tmp_path.exists())
+
+    def test_check_action_rejects_empty_text(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            fake_home = Path(tmpdir)
+            skill_dir = fake_home / ".gemini" / "config" / "skills" / "jorge-writing-voice"
+            (skill_dir / "scripts").mkdir(parents=True)
+            (skill_dir / "SKILL.md").write_text("---\nname: jorge-writing-voice\n---\n", encoding="utf-8")
+            (skill_dir / "scripts" / "voice_cli.py").write_text("# stub\n", encoding="utf-8")
+            (skill_dir / "scripts" / "check_voice.py").write_text("# stub\n", encoding="utf-8")
+
+            res = handle_command("check", {"text": "   "}, home=fake_home)
+            self.assertFalse(res["ok"])
+            self.assertIn("Paste or type a draft", res["error"])
 
 
 if __name__ == "__main__":

@@ -9,6 +9,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 from typing import Any, Callable
 
 SubprocessRunner = Callable[[list[str]], subprocess.CompletedProcess[str]]
@@ -32,6 +33,7 @@ def candidate_skill_dirs(custom_dir: str = "", home: Path | None = None) -> list
         base_home / ".gemini" / "config" / "skills" / "jorge-writing-voice",
         base_home / ".gemini" / "antigravity-cli" / "skills" / "jorge-writing-voice",
         base_home / ".gemini" / "skills" / "jorge-writing-voice",
+        base_home / "Documents" / "projects" / "jorge-writing-voice",
         base_home / "jorge-writing-voice",
         base_home / "Jf120" / "jorge-writing-voice",
     ])
@@ -71,7 +73,7 @@ def handle_command(
     runner: SubprocessRunner = default_runner,
     now: datetime | None = None,
 ) -> dict[str, Any]:
-    """Dispatch QML action ('clipboard', 'status', 'history', 'ingest', 'consolidate', 'sync') and return JSON dict."""
+    """Dispatch QML action ('clipboard', 'status', 'history', 'check', 'ingest', 'consolidate', 'sync') and return JSON dict."""
     if action == "clipboard":
         return _read_clipboard(runner)
 
@@ -105,6 +107,9 @@ def handle_command(
     cli_script = str(skill_dir / "scripts" / "voice_cli.py")
     base_cmd = [sys.executable, cli_script, "--repo-root", str(skill_dir)]
     model_override = str(params.get("model") or "").strip()
+
+    if action == "check":
+        return _run_voice_check(skill_dir, params, runner=runner)
 
     if action == "status":
         extra_model = ["--model", model_override] if model_override else []
@@ -393,6 +398,72 @@ def _read_history(
         "unpushed_commits": len(unpushed_hashes),
         "upstream_known": upstream_known,
     }
+
+
+def _run_voice_check(
+    skill_dir: Path,
+    params: dict[str, Any],
+    runner: SubprocessRunner,
+) -> dict[str, Any]:
+    """Run check_voice.py --json against pasted text via a temporary markdown file."""
+    text = str(params.get("text") or "").strip()
+    if not text:
+        return {"ok": False, "error": "Paste or type a draft to check first."}
+
+    check_script = skill_dir / "scripts" / "check_voice.py"
+    if not check_script.is_file():
+        return {"ok": False, "error": f"check_voice.py not found in {skill_dir}/scripts."}
+
+    register = str(params.get("register") or "school").strip().lower()
+    if not register or register == "auto":
+        register = "school"
+
+    ignore_quotes = bool(params.get("ignore_quotes", register in ("school", "rushed")))
+    raw_target = params.get("target_words")
+    target_words: int | None = None
+    if raw_target is not None and str(raw_target).strip() != "":
+        try:
+            target_words = int(str(raw_target).strip())
+        except ValueError:
+            return {"ok": False, "error": "Target words must be a positive integer."}
+        if target_words <= 0:
+            return {"ok": False, "error": "Target words must be a positive integer."}
+
+    tmp_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            suffix=".md",
+            prefix="jorge-voice-check-",
+            delete=False,
+            encoding="utf-8",
+        ) as handle:
+            handle.write(text)
+            tmp_path = Path(handle.name)
+
+        cmd = [sys.executable, str(check_script), str(tmp_path), "--register", register, "--json"]
+        if ignore_quotes:
+            cmd.append("--ignore-quotes")
+        if target_words is not None:
+            cmd.extend(["--target-words", str(target_words)])
+
+        completed = runner(cmd)
+        stdout = (completed.stdout or "").strip()
+        if stdout:
+            try:
+                parsed = json.loads(stdout)
+                if isinstance(parsed, dict) and "passed" in parsed and "metrics" in parsed:
+                    return {"ok": True, **parsed}
+            except json.JSONDecodeError:
+                pass
+        err_msg = (completed.stderr or stdout or f"check_voice exited with {completed.returncode}").strip()
+        return {"ok": False, "error": err_msg[:350]}
+    finally:
+        if tmp_path is not None:
+            try:
+                tmp_path.unlink(missing_ok=True)
+            except OSError:
+                pass
 
 
 def _invoke_voice_cli(cmd: list[str], runner: SubprocessRunner) -> dict[str, Any]:
