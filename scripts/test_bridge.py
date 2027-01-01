@@ -265,6 +265,65 @@ class BridgeTests(unittest.TestCase):
             self.assertFalse(res["ok"])
             self.assertIn("Paste or type a draft", res["error"])
 
+    def test_ingest_forwards_sync_remembro_and_notifies_saved_count(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            fake_home = Path(tmpdir)
+            skill_dir = fake_home / ".gemini" / "config" / "skills" / "jorge-writing-voice"
+            (skill_dir / "scripts").mkdir(parents=True)
+            (skill_dir / "SKILL.md").write_text("---\nname: jorge-writing-voice\n---\n", encoding="utf-8")
+            (skill_dir / "scripts" / "voice_cli.py").write_text("# stub\n", encoding="utf-8")
+
+            captured_payloads: list[dict[str, object]] = []
+            notify_cmds: list[list[str]] = []
+
+            def fake_runner(cmd: list[str]) -> subprocess.CompletedProcess[str]:
+                if cmd[0] == "notify-send":
+                    notify_cmds.append(cmd)
+                    return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+                idx = cmd.index("--payload-json")
+                captured_payloads.append(json.loads(cmd[idx + 1]))
+                return subprocess.CompletedProcess(
+                    cmd,
+                    0,
+                    stdout=json.dumps({
+                        "status": "ingested",
+                        "register": "casual",
+                        "learning_summary": "Saved casual reflection.",
+                        "sync_status": "pushed",
+                        "total_samples": 2,
+                        "unpushed_commits": 0,
+                        "remembro": {
+                            "status": "saved",
+                            "notes_saved": 2,
+                            "local_only_count": 1,
+                        },
+                    }),
+                    stderr="",
+                )
+
+            from unittest.mock import patch
+
+            with patch("bridge.shutil.which", return_value="/usr/bin/notify-send"):
+                res_default = handle_command(
+                    "ingest",
+                    {"final_text": "Thinking about my next project and doctor visit.", "notify": True},
+                    home=fake_home,
+                    runner=fake_runner,
+                )
+                res_off = handle_command(
+                    "ingest",
+                    {"final_text": "Quick note with sync disabled.", "sync_remembro": False, "notify": False},
+                    home=fake_home,
+                    runner=fake_runner,
+                )
+
+            self.assertTrue(res_default["ok"])
+            self.assertTrue(res_off["ok"])
+            self.assertTrue(captured_payloads[0]["sync_remembro"])
+            self.assertFalse(captured_payloads[1]["sync_remembro"])
+            self.assertEqual(len(notify_cmds), 1)
+            self.assertIn("Remembro +2 (1 local)", notify_cmds[0][-1])
+
 
 if __name__ == "__main__":
     unittest.main()

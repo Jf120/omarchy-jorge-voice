@@ -13,7 +13,8 @@ It sits on your top bar and lets you do three things in seconds: **save** writin
 - **AI Draft -> My Edit:** Paste what the AI originally wrote alongside your edited version. It mines the AI words you cut and saves the diff without polluting your authentic sentence-length numbers.
 - **Auto or Manual Register:** Leave on `auto` to classify locally, or click a register pill yourself.
 - **Buttons:**
-  - `Learn & Sync` (`Ctrl+Enter`) -> Saves locally, runs unit tests, commits, and pushes to GitHub (queues cleanly if offline).
+  - `Learn & Sync` (`Ctrl+Enter`) -> Saves locally, runs unit tests, commits, pushes to GitHub (queues cleanly if offline), and extracts pertinent personal/project details to Remembro using the lightest `agy` model (when `syncRemembro` is enabled).
+  - **Remembro auto-sync (`syncRemembro`, default `true`):** Sends enduring facts, decisions, thoughts, and project updates from your final text (never `ai_draft`) to your private Remembro vault via `remembro mcp`. Sensitive health, financial, legal/immigration, and `ceremonial` reflections are automatically routed to `local_only: true` (git-ignored `local/`). Toggle it off anytime in plugin settings for pure 0-token captures.
   - `Consolidate` -> Runs one batch pass on the lightest `agy` model across up to 20 of your newest samples balanced across registers (including compact summaries of AI sentences you cut).
   - `Sync Git` -> Rebases and pushes any queued offline commits (and updates older checkouts automatically).
 

@@ -62,7 +62,8 @@ Panel {
     var modelPart = selectedAgyModel.length > 0
       ? selectedAgyModel
       : (agyAvailable ? "agy ready" : "offline")
-    return modePart + " \u2022 " + modelPart
+    var remPart = Boolean(setting("syncRemembro", true)) ? " \u2022 remembro" : ""
+    return modePart + " \u2022 " + modelPart + remPart
   }
 
   function open() {
@@ -87,6 +88,7 @@ Panel {
       auto_push: Boolean(setting("autoPush", true)),
       notify: Boolean(setting("notify", true)),
       use_agy: Boolean(setting("perPasteAgy", false)),
+      sync_remembro: Boolean(setting("syncRemembro", true)),
       model: String(setting("agyModel", ""))
     }
   }
@@ -129,9 +131,11 @@ Panel {
     root.lastActionStderr = ""
     root.actionHandled = false
     var useAgyNow = Boolean(setting("perPasteAgy", false))
+    var syncRemNow = Boolean(setting("syncRemembro", true))
+    var remHint = syncRemNow ? " + extracting Remembro notes" : ""
     root.statusBanner = useAgyNow
-      ? ("Distilling via " + (root.selectedAgyModel || "agy") + " & running unit tests...")
-      : "Capturing locally (0 tokens), running unit tests & syncing..."
+      ? ("Distilling via " + (root.selectedAgyModel || "agy") + remHint + " & running unit tests...")
+      : ("Capturing locally (0 tokens), running unit tests, syncing" + remHint + "...")
 
     var payload = baseParams()
     payload.final_text = finalTxt
@@ -286,7 +290,21 @@ Panel {
       if (d.status === "ingested") {
         root.hasSamples = true
         root.unpushedCommits = Number(d.unpushed_commits || 0)
-        root.statusBanner = tsPrefix + "[" + d.register + " | " + d.sync_status + "] " + d.learning_summary
+        var remSuffix = ""
+        if (d.remembro && typeof d.remembro === "object") {
+          var rs = String(d.remembro.status || "")
+          if (rs === "saved") {
+            var nSaved = Number(d.remembro.notes_saved || 0)
+            var nLocal = Number(d.remembro.local_only_count || 0)
+            remSuffix = " \u00b7 Remembro: +" + nSaved + " note(s)" + (nLocal > 0 ? (" (" + nLocal + " local)") : "")
+          } else if (rs === "skipped_no_info") {
+            remSuffix = " \u00b7 Remembro: nothing pertinent"
+          } else if (rs === "unavailable" || rs === "error") {
+            var shortDetail = String(d.remembro.detail || rs).slice(0, 60)
+            remSuffix = " \u00b7 Remembro: skipped (" + shortDetail + ")"
+          }
+        }
+        root.statusBanner = tsPrefix + "[" + d.register + " | " + d.sync_status + "] " + d.learning_summary + remSuffix
         finalInput.text = ""
         aiDraftInput.text = ""
         noteInput.text = ""

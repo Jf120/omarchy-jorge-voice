@@ -25,7 +25,8 @@
       "perPasteAgy": false,
       "agyModel": "",
       "autoPush": true,
-      "notify": true
+      "notify": true,
+      "syncRemembro": true
     },
     "schema": [
       {
@@ -71,6 +72,13 @@
         "type": "boolean",
         "label": "Show desktop notifications",
         "defaultValue": true
+      },
+      {
+        "key": "syncRemembro",
+        "type": "boolean",
+        "label": "Send pertinent sample details to Remembro",
+        "defaultValue": true,
+        "description": "Uses the lightest agy model on each Capture to extract personal life, thoughts, and project details into Remembro with smart local_only routing for sensitive reflections."
       }
     ]
   }

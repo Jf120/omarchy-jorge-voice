@@ -123,6 +123,7 @@ def handle_command(
             "note": str(params.get("note") or ""),
             "auto_push": bool(params.get("auto_push", True)),
             "use_agy": bool(params.get("use_agy", False)),
+            "sync_remembro": bool(params.get("sync_remembro", True)),
             "model": model_override,
         }
         cmd = base_cmd + ["ingest", "--payload-json", json.dumps(payload), "--json"]
@@ -131,9 +132,15 @@ def handle_command(
             reg = res.get("register", "voice")
             summary = res.get("learning_summary", "Sample processed.")
             sync = res.get("sync_status", "")
+            rem = res.get("remembro")
+            rem_suffix = ""
+            if isinstance(rem, dict) and int(rem.get("notes_saved") or 0) > 0:
+                saved = int(rem["notes_saved"])
+                local_n = int(rem.get("local_only_count") or 0)
+                rem_suffix = f" · Remembro +{saved} ({local_n} local)" if local_n > 0 else f" · Remembro +{saved}"
             send_desktop_notification(
                 f"Voice Learned [{reg}]",
-                f"{summary} ({sync})",
+                f"{summary} ({sync}){rem_suffix}",
                 enabled=notify,
                 runner=runner,
             )
